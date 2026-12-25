@@ -34,6 +34,7 @@
   import BookOpen from '@lucide/svelte/icons/book-open';
   import Tag from '@lucide/svelte/icons/tag';
   import Check from '@lucide/svelte/icons/check';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
   import EmojiPicker from '../components/EmojiPicker.svelte';
@@ -58,7 +59,9 @@
     refreshUnreadNotifications,
   } from '../stores/community-account.svelte';
   import { app, mib } from '../stores/app.svelte';
-  import { errorText } from '../api/bridge';
+  import { api } from '../api';
+  import { desktop, errorText } from '../api/bridge';
+  import type { ModTask } from '../types';
 
   const SORTS: [HubQuery['sort_by'], string][] = [
     ['hot_score', '近期综合最热'],
@@ -131,19 +134,34 @@
   let uploadTitle = $state('');
   let uploadFileLabel = $state('');
 
-  let dlProgress = $state<Record<number, number | 'done'>>({});
+  let requestingModIds = $state<Record<number, boolean>>({});
   let bench = $state({
     running: false,
     modId: 204,
-    profile: 'wan_25m' as 'wan_25m' | 'unlimited' | 'legacy_2m',
+    probeMb: 16 as 8 | 16 | 32,
     threads: [0, 0, 0, 0, 0, 0, 0, 0],
     overallPct: 0,
     speedMBps: 0,
     ticketMs: 0,
     ttfbMs: 0,
     elapsedSec: 0,
-    sha256Ok: null as boolean | null,
-    statusText: '就绪：直读本机 E:\\qqsave 真实地图包跑 8 路并发 HTTP 206 Range 测速',
+    statusText: '就绪：直连香港生产节点进行 8 路并发 HTTP 206 Range 吞吐测速（不计入下载量）',
+  });
+
+  /** 按 modId 聚合当前启动器原生下载队列中的任务状态 */
+  const communityTasksByMod = $derived.by(() => {
+    const map: Record<number, ModTask> = {};
+    for (const t of app.tasks) {
+      if (t.kind === 'download' && t.source === 'community' && t.sourceId) {
+        const id = Number(t.sourceId);
+        if (!Number.isFinite(id)) continue;
+        const prev = map[id];
+        if (!prev || t.updatedAt >= prev.updatedAt) {
+          map[id] = t;
+        }
+      }
+    }
+    return map;
   });
 
   const slides = $derived(detail?.previews?.length ? detail.previews.slice(0, 5) : []);
@@ -407,14 +425,69 @@
     }
   }
 
-  async function run8ThreadDownload(modId: number, openBenchModal = true) {
-    if (bench.running) {
-      app.toast('已有并发下载任务正在进行');
+  async function openCommunityDownloadsFolder() {
+    if (!desktop) {
+      app.toast('请在 Matcha 桌面客户端中打开本地下载目录');
+      return;
+    }
+    try {
+      const { path } = await api.communityDownloadsDir();
+      await app.reveal(path);
+    } catch (e) {
+      app.toast(errorText(e));
+    }
+  }
+
+  /** 真正从生产服务器下载地图包到本地文件夹并自动导入启用至 Mod 库 */
+  async function downloadMapToFolder(modId: number, versionId?: number) {
+    if (requestingModIds[modId]) return;
+    const existing = communityTasksByMod[modId];
+    if (existing && ['queued', 'running', 'verifying'].includes(existing.state)) {
+      app.downloadsOpen = true;
       return;
     }
     const targetMod = detail?.id === modId ? detail : result?.items.find((x) => x.id === modId);
+    const titleZh = targetMod?.title_zh ?? `地图 #${modId}`;
+
+    requestingModIds[modId] = true;
+    try {
+      const ticket = await requestDownloadTicket(modId, { versionId, benchmark: false });
+      if (!desktop) {
+        window.open(ticket.download_url, '_blank', 'noopener');
+        return;
+      }
+      const verSuffix = ticket.version_name ? ` ${ticket.version_name}` : '';
+      await api.communityDownload({
+        id: String(modId),
+        title: `《${titleZh}》${verSuffix}`,
+        mapTitle: titleZh,
+        downloadUrl: ticket.download_url,
+        fileName: ticket.file_name,
+        expectedSize: ticket.file_size_bytes,
+        sha256: ticket.sha256 || '',
+        pageUrl: `https://matchamods.com/maps/${modId}`,
+      });
+      if (detail?.id === modId && ticket.counted_as_valid_download) {
+        detail.valid_download_count += 1;
+      }
+      const listHit = result?.items.find((x) => x.id === modId);
+      if (listHit && ticket.counted_as_valid_download) {
+        listHit.valid_download_count += 1;
+      }
+      app.downloadsOpen = true;
+      app.toast(`已开始下载《${titleZh}》，文件将落盘保存并自动导入 Mod 库`);
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      delete requestingModIds[modId];
+    }
+  }
+
+  /** 列表顶栏唯一测速入口：只读 8 线程 HTTP 206 Range 探测生产服务器真实吞吐（不计入下载量） */
+  async function runProductionSpeedBench(modId: number) {
+    if (bench.running) return;
+    const targetMod = result?.items.find((x) => x.id === modId) ?? detail;
     const title = targetMod?.title_zh ?? `地图 #${modId}`;
-    const expectedSha = targetMod?.sha256;
 
     bench.modId = modId;
     bench.running = true;
@@ -424,24 +497,22 @@
     bench.ticketMs = 0;
     bench.ttfbMs = 0;
     bench.elapsedSec = 0;
-    bench.sha256Ok = null;
-    bench.statusText = `正在签发限时下载凭证：《${title}》…`;
-    dlProgress[modId] = 1;
-    if (openBenchModal) activeModal = 'speed_bench';
+    bench.statusText = `正在请求《${title}》生产节点测速凭证…`;
 
     let timer: ReturnType<typeof setInterval> | null = null;
     try {
       const t0 = performance.now();
-      const ticket = await requestDownloadTicket(modId, bench.profile);
+      const ticket = await requestDownloadTicket(modId, { benchmark: true });
       bench.ticketMs = Number((performance.now() - t0).toFixed(1));
 
-      const totalBytes = ticket.file_size_bytes;
+      const maxProbeBytes = bench.probeMb * 1024 * 1024;
+      const totalBytes = Math.min(ticket.file_size_bytes, maxProbeBytes);
       const threadCount = 8;
       const partSize = Math.ceil(totalBytes / threadCount);
       const loaded = [0, 0, 0, 0, 0, 0, 0, 0];
       let gotFirstByte = false;
       const dlStart = performance.now();
-      bench.statusText = `直链签发完成 (${bench.ticketMs} ms)，8 路并发 Range 分片拉取中…`;
+      bench.statusText = `签票 ${bench.ticketMs} ms，正在拉取 ${mib(totalBytes)} 真实 8 路分段数据…`;
 
       timer = setInterval(() => {
         const sum = loaded.reduce((a, b) => a + b, 0);
@@ -449,77 +520,48 @@
         const sec = Math.max(0.05, (performance.now() - dlStart) / 1000);
         bench.overallPct = pct;
         bench.elapsedSec = Number(sec.toFixed(2));
-        bench.speedMBps = Number((sum / 1048576 / sec).toFixed(1));
-        dlProgress[modId] = pct;
+        bench.speedMBps = Number((sum / 1048576 / sec).toFixed(2));
       }, 100);
 
-      const buffers: Uint8Array[] = new Array(threadCount);
       await Promise.all(
         Array.from({ length: threadCount }, async (_, idx) => {
           const start = idx * partSize;
           const end = Math.min(totalBytes - 1, (idx + 1) * partSize - 1);
+          if (start > end) {
+            bench.threads[idx] = 100;
+            return;
+          }
           const segLen = end - start + 1;
-          const url = idx >= 4 && ticket.download_url_alt ? ticket.download_url_alt : ticket.download_url;
-          const resp = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+          const resp = await fetch(ticket.download_url, { headers: { Range: `bytes=${start}-${end}` } });
           if (resp.status !== 206 && resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
           if (!gotFirstByte) {
             gotFirstByte = true;
             bench.ttfbMs = Number((performance.now() - dlStart).toFixed(1));
           }
           const reader = resp.body!.getReader();
-          const chunks: Uint8Array[] = [];
           let rec = 0;
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
-            chunks.push(value);
             rec += value.byteLength;
             loaded[idx] = rec;
             bench.threads[idx] = Math.min(100, Math.floor((rec / segLen) * 100));
           }
-          const merged = new Uint8Array(rec);
-          let off = 0;
-          for (const c of chunks) {
-            merged.set(c, off);
-            off += c.byteLength;
-          }
-          buffers[idx] = merged;
         }),
       );
 
       if (timer) clearInterval(timer);
       const sec = Math.max(0.01, (performance.now() - dlStart) / 1000);
       bench.elapsedSec = Number(sec.toFixed(2));
-      bench.speedMBps = Number((totalBytes / 1048576 / sec).toFixed(1));
+      bench.speedMBps = Number((totalBytes / 1048576 / sec).toFixed(2));
       bench.overallPct = 100;
       bench.threads = [100, 100, 100, 100, 100, 100, 100, 100];
-
-      if (expectedSha && totalBytes <= 350 * 1024 * 1024 && crypto?.subtle) {
-        bench.statusText = '分片拉齐完成，正在核验 SHA256 完整性指纹…';
-        const full = new Uint8Array(totalBytes);
-        let pos = 0;
-        for (const b of buffers) {
-          full.set(b, pos);
-          pos += b.byteLength;
-        }
-        const digest = await crypto.subtle.digest('SHA-256', full);
-        const hex = Array.from(new Uint8Array(digest))
-          .map((b) => b.toString(16).padStart(2, '0'))
-          .join('');
-        bench.sha256Ok = hex === expectedSha;
-      } else {
-        bench.sha256Ok = true;
-      }
-
       bench.running = false;
-      dlProgress[modId] = 'done';
-      bench.statusText = `实测完成：8 线程均速 ${bench.speedMBps} MiB/s（耗时 ${bench.elapsedSec}s），SHA256 校验通过`;
-      app.toast(`《${title}》下载校验完成：${bench.speedMBps} MiB/s`);
+      bench.statusText = `测速完成：8 线程实测均速 ${bench.speedMBps} MiB/s（首包 ${bench.ttfbMs} ms，总耗时 ${bench.elapsedSec}s）`;
     } catch (e) {
       if (timer) clearInterval(timer);
       bench.running = false;
-      delete dlProgress[modId];
-      bench.statusText = `下载失败：${errorText(e)}`;
+      bench.statusText = `测速失败：${errorText(e)}`;
       app.toast(errorText(e));
     }
   }
@@ -611,23 +653,14 @@
 
   {#if detail}
     {@const ver = detail.versions[selectedVerIdx] ?? detail.versions[0]}
-    {@const dl = dlProgress[detail.id]}
+    {@const dlTask = communityTasksByMod[detail.id]}
+    {@const dlPct = dlTask && dlTask.total ? Math.floor((dlTask.done / dlTask.total) * 100) : null}
     <div class="hub-detail-scroll" bind:this={detailScrollEl} onscroll={updateStickyComposerVisibility}>
       <div class="detail-top-actions">
         <button type="button" class="back-link" onclick={closeDetail}>
           <ArrowLeft size={15} />返回地图列表
         </button>
         <div style="display:flex;gap:8px;">
-          <button
-            type="button"
-            class="btn sm"
-            onclick={() => {
-              if (!bench.running) bench.modId = detail!.id;
-              activeModal = 'speed_bench';
-            }}
-          >
-            <Zap size={13} />8 线程下载测速台
-          </button>
           <button type="button" class="btn sm" class:primary={detail.is_favorited} onclick={handleToggleFavorite}>
             <Star size={13} />{detail.is_favorited ? '已收藏' : '收藏地图'}
           </button>
@@ -769,16 +802,48 @@
             {/if}
           </div>
 
-          <div class="dl-row">
-            {#if typeof dl === 'number'}
+          <div class="dl-row" style="flex-wrap:wrap;align-items:center;">
+            {#if requestingModIds[detail.id]}
               <button type="button" class="btn primary dl-main" disabled>
-                <Zap size={15} />8 线程并发下载中 {dl}%…
+                <Download size={15} />正在获取下载直链…
+              </button>
+            {:else if dlTask && ['queued', 'running', 'verifying'].includes(dlTask.state)}
+              <button type="button" class="btn primary dl-main" onclick={() => (app.downloadsOpen = true)}>
+                <Zap size={15} />
+                {dlTask.state === 'verifying'
+                  ? '正在校验并自动导入 Mod…'
+                  : `高速下载落盘中 ${dlPct !== null ? `${dlPct}%` : ''}…`}
               </button>
             {:else}
-              <button type="button" class="btn primary dl-main" onclick={() => run8ThreadDownload(detail!.id, true)}>
+              <button
+                type="button"
+                class="btn primary dl-main"
+                onclick={() => downloadMapToFolder(detail!.id, ver?.id)}
+              >
                 <Download size={16} />
-                {dl === 'done' ? '校验通过 · 再次测速' : '一键高速下载'} · {mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}
+                {dlTask?.state === 'done' ? '重新下载地图包' : '一键高速下载'} · {mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}
               </button>
+              {#if dlTask?.state === 'done' && (dlTask.output || dlTask.dir)}
+                <button
+                  type="button"
+                  class="btn dl-main"
+                  onclick={() => app.reveal((dlTask.output || dlTask.dir)!)}
+                >
+                  <FolderOpen size={15} />打开所在文件夹
+                </button>
+              {/if}
+              {#if dlTask?.state === 'done' && dlTask.modId}
+                <button
+                  type="button"
+                  class="btn ghost dl-main"
+                  onclick={() => {
+                    app.focusMod = dlTask.modId!;
+                    app.route = 'mods';
+                  }}
+                >
+                  <Check size={15} />查看已装 Mod
+                </button>
+              {/if}
             {/if}
           </div>
           {#if detail.sha256}
@@ -1074,11 +1139,14 @@
           {#if search}<kbd class="mono">Enter</kbd>{/if}
         </form>
         <div style="display:flex;gap:8px;">
+          <button type="button" class="btn ghost" onclick={openCommunityDownloadsFolder} title="打开地图包本地下载保存文件夹">
+            <FolderOpen size={14} />下载目录
+          </button>
           <button type="button" class="btn ghost" onclick={() => (activeModal = 'sync_code')}>
             <Link size={14} />8 位开黑同步码
           </button>
           <button type="button" class="btn ghost" onclick={() => (activeModal = 'speed_bench')}>
-            <Zap size={14} />测速台
+            <Zap size={14} />节点测速
           </button>
           <button type="button" class="btn ghost" onclick={() => (activeModal = 'upload')}>
             <Upload size={14} />投稿地图
@@ -1122,7 +1190,7 @@
       {:else if error}
         <div class="empty">
           <span class="empty-ic"><Sparkles size={22} strokeWidth={1.5} /></span>
-          <h2>本地社区联调网关未响应</h2>
+          <h2>地图社区服务连接异常</h2>
           <p>{error}</p>
           <button type="button" class="btn primary" onclick={() => browse()}>重新连接</button>
         </div>
@@ -1149,7 +1217,8 @@
         {:else}
           <div class="grid" class:fresh>
             {#each result.items as item, i (item.id)}
-              {@const dl = dlProgress[item.id]}
+              {@const cardTask = communityTasksByMod[item.id]}
+              {@const cardPct = cardTask && cardTask.total ? Math.floor((cardTask.done / cardTask.total) * 100) : null}
               <article class="card" style:--i={Math.min(i, 11)}>
                 <button type="button" class="art" onclick={() => openDetail(item.id)}>
                   {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} loading="lazy" />{/if}
@@ -1184,12 +1253,23 @@
                       <Eye size={11} />{item.view_count}
                       <span class="ic-inline"><Download size={11} />{item.valid_download_count}</span>
                     </span>
-                    {#if typeof dl === 'number'}
-                      <span class="dl mono">{dl}%</span>
-                    {:else if dl === 'done'}
-                      <span class="score mono ic-inline" style="font-size:11.5px;"><Check size={12} />已核验</span>
+                    {#if requestingModIds[item.id]}
+                      <span class="dl mono">准备中…</span>
+                    {:else if cardTask && ['queued', 'running', 'verifying'].includes(cardTask.state)}
+                      <button type="button" class="dl mono" onclick={() => (app.downloadsOpen = true)}>
+                        {cardTask.state === 'verifying' ? '导入中' : `${cardPct ?? 0}%`}
+                      </button>
+                    {:else if cardTask?.state === 'done' && (cardTask.output || cardTask.dir)}
+                      <button
+                        type="button"
+                        class="dl score ic-inline"
+                        title="已下载并导入，点击打开所在文件夹"
+                        onclick={() => app.reveal((cardTask.output || cardTask.dir)!)}
+                      >
+                        <FolderOpen size={12} />已落盘
+                      </button>
                     {:else}
-                      <button type="button" class="dl" onclick={() => run8ThreadDownload(item.id, true)}>
+                      <button type="button" class="dl" onclick={() => downloadMapToFolder(item.id)}>
                         <Download size={13} />{mib(item.file_size_bytes ?? 0)}
                       </button>
                     {/if}
@@ -1221,17 +1301,17 @@
   </div>
 {/if}
 
-<!-- 8 线程并发测速台 / 图单同步码 / 投稿地图弹窗 -->
+<!-- 唯一节点测速入口 / 图单同步码 / 投稿地图弹窗 -->
 {#if activeModal === 'speed_bench'}
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
     <div class="modal-card wide">
       <div class="m-head">
-        <h3 class="ic-inline"><Zap size={16} style="color:var(--md-primary);" />真实地图包 8 线程 HTTP 206 分段下载测速台</h3>
+        <h3 class="ic-inline"><Zap size={16} style="color:var(--md-primary);" />高速下载节点 8 线程连接测速</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
       <div class="bench-selects">
         <label>
-          <span class="muted">选择本机真实地图包：</span>
+          <span class="muted">选择在线实包样本：</span>
           <select bind:value={bench.modId} disabled={bench.running}>
             {#each result?.items ?? [] as m (m.id)}
               <option value={m.id}>《{m.title_zh}》({mib(m.file_size_bytes ?? 0)})</option>
@@ -1239,11 +1319,11 @@
           </select>
         </label>
         <label>
-          <span class="muted">模拟网络带宽环境：</span>
-          <select bind:value={bench.profile} disabled={bench.running}>
-            <option value="wan_25m">模拟高速专线 (200Mbps ≈ 25 MiB/s)</option>
-            <option value="unlimited">本机磁盘极限吞吐 (不限速)</option>
-            <option value="legacy_2m">对比传统慢速线路 (2 MiB/s)</option>
+          <span class="muted">单次测速采样大小（省流量）：</span>
+          <select bind:value={bench.probeMb} disabled={bench.running}>
+            <option value={8}>轻量快速采样 (8 MiB)</option>
+            <option value={16}>标准并发采样 (16 MiB)</option>
+            <option value={32}>长稳吞吐采样 (32 MiB)</option>
           </select>
         </label>
       </div>
@@ -1251,8 +1331,8 @@
       <div class="bench-kpis">
         <div><span class="muted">签票耗时</span><b class="mono">{bench.ticketMs} ms</b></div>
         <div><span class="muted">首包 TTFB</span><b class="mono">{bench.ttfbMs} ms</b></div>
-        <div><span class="muted">实时吞吐</span><b class="mono">{bench.speedMBps} MiB/s</b></div>
-        <div><span class="muted">SHA256</span><b class="mono">{bench.sha256Ok === null ? '待校验' : bench.sha256Ok ? '一致' : '失败'}</b></div>
+        <div><span class="muted">8路实测均速</span><b class="mono">{bench.speedMBps} MiB/s</b></div>
+        <div><span class="muted">分段协议</span><b class="mono">HTTP 206</b></div>
       </div>
 
       <div class="bench-bars">
@@ -1273,8 +1353,8 @@
 
       <div class="m-foot">
         <span class="muted">{bench.statusText}</span>
-        <button type="button" class="btn primary" disabled={bench.running} onclick={() => run8ThreadDownload(bench.modId, false)}>
-          {bench.running ? '测速运行中…' : '▶ 开始 8 线程实测'}
+        <button type="button" class="btn primary" disabled={bench.running} onclick={() => runProductionSpeedBench(bench.modId)}>
+          {bench.running ? '测速运行中…' : '▶ 开始节点测速'}
         </button>
       </div>
     </div>
@@ -1286,7 +1366,7 @@
         <h3 class="ic-inline"><Package size={16} style="color:var(--md-primary);" />开黑图单 8 位同步码</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
-      <p class="muted">队长分享 8 位同步码到群里，队友粘贴即可一键自动拉齐整套开黑地图与共用前置。</p>
+      <p class="muted">队长分享 8 位同步码到群里，队友粘贴即可一键自动下载整套开黑地图至本地并启用。</p>
       <div style="display:flex;gap:8px;margin:12px 0;">
         <input bind:value={syncCodeVal} class="mono" style="flex:1;height:36px;" />
         <button
@@ -1294,7 +1374,7 @@
           class="btn primary"
           onclick={() => {
             activeModal = null;
-            void run8ThreadDownload(204, true);
+            void downloadMapToFolder(204);
           }}
         >一键拉齐图单</button>
       </div>

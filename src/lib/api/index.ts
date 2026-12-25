@@ -142,6 +142,17 @@ export const api = {
   cancelWorkshopPreview: (requestId: string) => call('workshop-preview-cancel', { requestId }),
   workshopOpen: (id?: string) => call('workshop-open', { id }),
   workshopDownload: (ids: string[]) => call<{ taskIds: string[] }>('workshop-download', { ids }, true),
+  communityDownloadsDir: () => call<{ path: string }>('community-downloads-dir'),
+  communityDownload: (params: {
+    id: string;
+    title: string;
+    mapTitle?: string;
+    downloadUrl: string;
+    fileName: string;
+    expectedSize?: number;
+    sha256?: string;
+    pageUrl?: string;
+  }) => call<{ taskId: string; dir: string }>('community-hub-download', params, true),
   taskList: () => call<ModTask[]>('task-list'),
   taskCancel: (taskId: string) => call<ModTask>('task-cancel', { taskId }),
   taskRetry: (taskId: string) => call<{ taskId: string }>('task-retry', { taskId }, true),

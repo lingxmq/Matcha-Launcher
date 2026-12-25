@@ -169,8 +169,8 @@ export interface ModTask {
   favoriteImport?: boolean;
   taskId: string;
   workshopId?: string;
-  /** 下载来源；gamemaps 的任务用 sourceId 对应 GameMaps 条目 id */
-  source?: 'workshop' | 'gamemaps';
+  /** 下载来源；gamemaps / community 的任务用 sourceId 对应条目 id */
+  source?: 'workshop' | 'gamemaps' | 'community';
   sourceId?: string;
   /** platform-* 是外部平台的下载、操作和带规则的启动，在插件页显示，不进 Mod 任务托盘。
    *  L4N / DXVK 按需下载、DLL 模组拉新版本也用 platform-download，sourceId 为 native:l4n / native:dxvk / plugin:<模组 ID> */

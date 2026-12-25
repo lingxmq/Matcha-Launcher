@@ -381,10 +381,17 @@
                     </div>
                   </div>
                   <div class="row-ops">
+                    {#if t.state === 'done' && (t.output || t.dir)}
+                      <button
+                        class="ic-act"
+                        title="在资源管理器中打开下载文件夹"
+                        onclick={() => app.reveal((t.output || t.dir)!)}
+                      >
+                        <FolderOpen size={13} />
+                      </button>
+                    {/if}
                     {#if t.state === 'done' && t.modId}
                       <button class="pill-act" onclick={() => viewMod(t.modId!)}>查看</button>
-                    {:else if t.state === 'done' && t.dir}
-                      <button class="ic-act" title="打开文件夹" onclick={() => app.reveal(t.dir!)}><FolderOpen size={13} /></button>
                     {:else if t.state === 'failed' || t.state === 'canceled'}
                       <button class="ic-act" title="重试" onclick={() => app.retryTask(t.taskId)}><RotateCcw size={13} /></button>
                     {/if}

@@ -26,6 +26,7 @@ import { steamProfile } from '../steam-profile.mjs';
 import { Workshop } from '../mods/workshop.mjs';
 import { Bilibili } from '../bilibili.mjs';
 import { GameMaps, gameMapsId } from '../mods/gamemaps.mjs';
+import { downloadCommunityMod } from '../mods/community-hub.mjs';
 import { listBrowserArchive } from '../mods/browser-downloads.mjs';
 import { regular, identity, readVpk } from '../mods/vpk.mjs';
 import { libraryId, workshopId } from '../mods/library.mjs';
@@ -687,7 +688,7 @@ export class DesktopService extends EventEmitter {
   }
   async dispatch(command,params={},confirmation){
     await this.ready;
-    const writing=/^(browser-import|browser-archive|gamemaps-download|workshop-download|task-(?:retry|resume)|recycle-favorite-files|pack-favorite-folder|select-game|pack-mod-folder|extract-mod|start-extract|import-favorite-copy|import-mod|library-|plugin-|cache-clear|pi-command|set-mod|apply-profile)/.test(command);
+    const writing=/^(browser-import|browser-archive|gamemaps-download|community-hub-download|workshop-download|task-(?:retry|resume)|recycle-favorite-files|pack-favorite-folder|select-game|pack-mod-folder|extract-mod|start-extract|import-favorite-copy|import-mod|library-|plugin-|cache-clear|pi-command|set-mod|apply-profile)/.test(command);
     if(this.storage.error&&(command.startsWith('storage-')||writing&&command!=='select-game'))throw this.storage.error;
     if(command==='storage-move' && this.storage.busy())fail('storage_busy','传输或导入正在进行。');
     if(writing && this.storage.cfg?.move)fail('storage_busy','请先完成下载与缓存搬家。');
@@ -878,6 +879,41 @@ export class DesktopService extends EventEmitter {
       if(request.favoriteExport)return exportFavoriteVpk(this,request.favoriteExport,ctx,request.exportDir);
       if(request.exportDir) return packModFolder(request,ctx);
       return packAndImportMod(this, request, ctx);
+    }
+    if (kind === 'download' && request.source === 'community') {
+      const downloadRoot = this.storage.paths?.community ?? path.join(this.dataDir, 'community', 'downloads');
+      return downloadCommunityMod(request, ctx, {
+        downloadRoot,
+        importFiles: (files) => this.serial(async () => {
+          if (!request.gameRoot) return { imported: [] };
+          const imported = [];
+          for (const file of files) {
+            const isZipUnpack = /\.zip$/i.test(request.fileName || '');
+            const result = await this.modManager.import({
+              gameRoot: request.gameRoot,
+              file,
+              ownedDownload: isZipUnpack,
+              replaceExisting: true,
+              confirmation: { approved: true, source: 'user' },
+            });
+            await this.save({
+              ...this.settings,
+              modMeta: { ...this.settings.modMeta, [result.id]: { ...this.settings.modMeta[result.id], inbox: true } },
+              modOrigins: {
+                ...this.settings.modOrigins,
+                [result.id]: {
+                  pageUrl: request.pageUrl || 'https://matchamods.com',
+                  title: request.mapTitle || request.title,
+                  downloadId: ctx.taskId,
+                },
+              },
+            });
+            imported.push(result.id);
+          }
+          if (imported.length) await this.enableNewMods(request.gameRoot, imported);
+          return { modId: imported[0], imported };
+        }),
+      });
     }
     if (kind === 'download' && request.source === 'gamemaps') return this.gamemaps.download(request, ctx, (receipt, saveReceipt) => this.serial(async () => {
       const imported = [];
@@ -1094,6 +1130,40 @@ export class DesktopService extends EventEmitter {
         this.confirm(confirmation); const id = gameMapsId(p.id), gameRoot = await this.requireRoot();
         if ([...this.tasks.records.values()].some(t => t.kind === 'download' && t.request.source === 'gamemaps' && samePath(t.request.gameRoot, gameRoot) && t.request.id === id && !['done', 'failed', 'canceled'].includes(t.state))) fail('task_duplicate', '此 GameMaps 条目已有下载任务。');
         return this.tasks.create('download', { gameRoot, id, source: 'gamemaps' }, `GameMaps ${id}`);
+      }
+      case 'community-downloads-dir': {
+        const dir = this.storage.paths?.community ?? path.join(this.dataDir, 'community', 'downloads');
+        await fs.mkdir(dir, { recursive: true });
+        return { path: dir };
+      }
+      case 'community-hub-download': {
+        this.confirm(confirmation);
+        const id = String(p.id ?? '').trim();
+        if (!/^[1-9]\d{0,11}$/.test(id)) fail('invalid_argument', '地图编号无效。');
+        if (typeof p.downloadUrl !== 'string' || !/^https?:\/\//i.test(p.downloadUrl)) fail('invalid_argument', '下载直链无效。');
+        const gameRoot = await this.root().catch(() => '');
+        if ([...this.tasks.records.values()].some(t => t.kind === 'download' && t.request.source === 'community' && t.request.id === id && !['done', 'failed', 'canceled'].includes(t.state))) {
+          fail('task_duplicate', '该地图已在下载队列中。');
+        }
+        const dir = this.storage.paths?.community ?? path.join(this.dataDir, 'community', 'downloads');
+        const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : `地图 #${id}`;
+        const created = await this.tasks.create(
+          'download',
+          {
+            gameRoot,
+            id,
+            source: 'community',
+            title,
+            mapTitle: p.mapTitle || title,
+            downloadUrl: p.downloadUrl,
+            fileName: p.fileName || `hub_${id}.zip`,
+            expectedSize: Number(p.expectedSize) || 0,
+            sha256: p.sha256 || '',
+            pageUrl: p.pageUrl || 'https://matchamods.com',
+          },
+          title,
+        );
+        return { ...created, dir };
       }
       case 'workshop-download': {
         this.confirm(confirmation);

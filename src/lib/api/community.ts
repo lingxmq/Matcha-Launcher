@@ -207,13 +207,25 @@ export const LEGACY_PRESET_MAP: Record<string, string> = {
 };
 
 const API_KEY = 'matcha.communityApiBase';
+const ORIGIN_STAMP_KEY = 'matcha.communityApiOriginStamp';
 const TOKEN_KEY = 'matcha.communityToken';
+const PROD_COMMUNITY_API = 'http://api.matchamods.com';
 
 export const communityApiBase = () => {
   try {
-    return (localStorage.getItem(API_KEY) || 'http://127.0.0.1:5181').replace(/\/$/, '');
+    const saved = (localStorage.getItem(API_KEY) || '').trim().replace(/\/$/, '');
+    // 自动将旧版本地测速网关地址无缝切至香港正式生产网关
+    if (!saved || (saved === 'http://127.0.0.1:5181' && localStorage.getItem('matcha.communityForceLocal') !== '1')) {
+      if (saved === 'http://127.0.0.1:5181') localStorage.removeItem(API_KEY);
+      if (localStorage.getItem(ORIGIN_STAMP_KEY) !== PROD_COMMUNITY_API) {
+        localStorage.removeItem(TOKEN_KEY);
+        localStorage.setItem(ORIGIN_STAMP_KEY, PROD_COMMUNITY_API);
+      }
+      return PROD_COMMUNITY_API;
+    }
+    return saved;
   } catch {
-    return 'http://127.0.0.1:5181';
+    return PROD_COMMUNITY_API;
   }
 };
 
@@ -322,23 +334,35 @@ export async function toggleCommentLike(commentId: number) {
 
 export interface DownloadTicket {
   mod_id: number;
+  version_id?: number;
+  version_name?: string;
+  source_id?: number;
+  source_type?: string;
   download_url: string;
   download_url_alt?: string;
   expires_in_seconds: number;
   supports_range: boolean;
   recommended_threads: number;
   file_name: string;
+  local_hub_save_name?: string;
   file_size_bytes: number;
+  sha256?: string | null;
+  counted_as_valid_download?: boolean;
 }
 
-export async function requestDownloadTicket(modId: number, profile: 'wan_25m' | 'unlimited' | 'legacy_2m' = 'wan_25m'): Promise<DownloadTicket> {
-  const res = await fetch(`${communityApiBase()}/api/sim/ticket`, {
+export async function requestDownloadTicket(
+  modId: number,
+  options: { versionId?: number; benchmark?: boolean } = {},
+): Promise<DownloadTicket> {
+  const { data } = await apiRequest<DownloadTicket>('/api/v1/downloads/ticket', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ mod_id: modId, profile }),
+    body: {
+      mod_id: modId,
+      ...(options.versionId ? { version_id: options.versionId } : {}),
+      benchmark: Boolean(options.benchmark),
+    },
   });
-  if (!res.ok) throw new Error(`签发下载凭证失败 (${res.status})`);
-  return (await res.json()) as DownloadTicket;
+  return data;
 }
 
 /* ---------- 账号注册、邮箱验证码、本机 Steam 快捷关联与隐私设置 ---------- */

@@ -25,6 +25,7 @@ export function layout(base, root) {
   const legacy = same(base, root), cache = legacy ? root : path.join(root, 'cache');
   return { browser: path.join(root, ...(legacy ? ['browser', 'downloads'] : ['downloads', 'browser'])),
     gamemaps: path.join(root, ...(legacy ? ['gamemaps', 'downloads'] : ['downloads', 'gamemaps'])),
+    community: path.join(root, ...(legacy ? ['community', 'downloads'] : ['downloads', 'community'])),
     'native-libraries': path.join(cache, 'native-libraries'), 'platforms/cache': path.join(cache, 'platforms', 'cache'),
     'dll-sources': path.join(cache, 'dll-sources'), 'dll-intake': path.join(cache, 'dll-intake') };
 }
