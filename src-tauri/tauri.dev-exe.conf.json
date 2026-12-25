@@ -1,0 +1,7 @@
+{
+  "identifier": "com.matcha.launcher.beta",
+  "mainBinaryName": "MatchaBeta",
+  "bundle": {
+    "resources": []
+  }
+}

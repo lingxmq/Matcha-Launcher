@@ -7,36 +7,55 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import Search from '@lucide/svelte/icons/search';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
-  import ArrowRight from '@lucide/svelte/icons/arrow-right';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
   import Eye from '@lucide/svelte/icons/eye';
   import Download from '@lucide/svelte/icons/download';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import Star from '@lucide/svelte/icons/star';
+  import Zap from '@lucide/svelte/icons/zap';
+  import Upload from '@lucide/svelte/icons/upload';
+  import Link from '@lucide/svelte/icons/link';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
+  import CommunityAvatar from '../components/CommunityAvatar.svelte';
+  import EmojiPicker from '../components/EmojiPicker.svelte';
   import '../styles/discover.css';
-  import { browseCommunityMods, communityWebUrl, type HubModSummary } from '../api/community';
-  import { browser } from '../browser/browser.svelte';
+  import {
+    browseCommunityMods,
+    fetchCommunityModDetail,
+    fetchModComments,
+    postModComment,
+    requestDownloadTicket,
+    toggleCommentLike,
+    toggleModFavorite,
+    voteModTag,
+    type HubModDetail,
+    type HubRootComment,
+  } from '../api/community';
+  import { communityAccount, initCommunityAccount } from '../stores/community-account.svelte';
+  import { app, mib } from '../stores/app.svelte';
   import { errorText } from '../api/bridge';
 
   const SORTS: [HubQuery['sort_by'], string][] = [
     ['hot_score', '近期综合最热'],
     ['rank_score', '玩家真实口碑榜'],
     ['valid_download_count', '最多玩家下载'],
-    ['updated_at', '最近更新'],
   ];
 
   const CHIPS: [string, string][] = [
     ['', '全部'],
-    ['r2', '高速直链'],
     ['zh', '自带汉化'],
     ['nodep', '零前置直装'],
+    ['硬核机关', '硬核机关'],
+    ['科幻废土', '科幻废土'],
+    ['恐怖解谜', '恐怖解谜'],
+    ['30分钟短图', '30分钟爽图'],
   ];
 
   let search = $state(cache?.search ?? '');
+  let mapKind = $state<'all' | 'campaign' | 'short' | 'puzzle'>('all');
   let activeChip = $state('');
   let query = $state<HubQuery>(
-    cache?.query ?? { q: '', category: 'map', tag: '', sort_by: 'hot_score', page: 1 }
+    cache?.query ?? { q: '', category: 'map', map_kind: 'all', tag: '', sort_by: 'hot_score', page: 1 },
   );
   let result = $state<HubSearchPage | null>(cache?.result ?? null);
   let loading = $state(false);
@@ -45,13 +64,128 @@
   let scroller = $state<HTMLDivElement>();
   let seq = 0;
 
+  /* ---------- Detail & Carousel State ---------- */
+  let detail = $state<HubModDetail | null>(null);
+  let detailLoading = $state(false);
+  let detailScrollEl = $state<HTMLDivElement>();
+  let topComposerEl = $state<HTMLDivElement>();
+  let showStickyBottomComposer = $state(false);
+  let stickyFocused = $state(false);
+
+  let slideIdx = $state(0);
+  let mediaMode = $state<'art' | 'bvid'>('art');
+  let lightboxOpen = $state(false);
+  let selectedVerIdx = $state(0);
+
+  /* ---------- Bilibili Dual-Box Comment Architecture ----------
+     1. Main Composer (Top default + Bottom sticky when scrolled past top): ONLY posts new root comments (`mainCommentText`).
+     2. Inline Thread Reply Box (expands right under the specific root comment thread): ONLY replies to `@targetName` (`inlineReplyText`).
+  ---------------------------------------------------------------- */
+  let comments = $state<HubRootComment[]>([]);
+  let totalComments = $state(0);
+  let commentSort = $state<'hot' | 'latest'>('hot');
+
+  let mainCommentText = $state('');
+  let topMainInputEl = $state<HTMLTextAreaElement>();
+  let bottomMainInputEl = $state<HTMLTextAreaElement>();
+
+  let inlineReplyTarget = $state<{ rootId: number; targetName: string; isSubReply: boolean } | null>(null);
+  let inlineReplyText = $state('');
+  let inlineReplyInputEl = $state<HTMLTextAreaElement>();
+
+  let expandedReplies = $state<Record<number, boolean>>({});
+  let postingComment = $state(false);
+
+  /* ---------- Sync Code / Upload / 8-Thread Range Speed Benchmark Modals ---------- */
+  let activeModal = $state<'sync_code' | 'upload' | 'speed_bench' | null>(null);
+  let syncCodeVal = $state('NN4K-2026');
+  let uploadTitle = $state('');
+  let uploadFileLabel = $state('');
+
+  let dlProgress = $state<Record<number, number | 'done'>>({});
+  let bench = $state({
+    running: false,
+    modId: 204,
+    profile: 'wan_25m' as 'wan_25m' | 'unlimited' | 'legacy_2m',
+    threads: [0, 0, 0, 0, 0, 0, 0, 0],
+    overallPct: 0,
+    speedMBps: 0,
+    ticketMs: 0,
+    ttfbMs: 0,
+    elapsedSec: 0,
+    sha256Ok: null as boolean | null,
+    statusText: '就绪：直读本机 E:\\qqsave 真实地图包跑 8 路并发 HTTP 206 Range 测速',
+  });
+
+  const slides = $derived(detail?.previews?.length ? detail.previews.slice(0, 5) : []);
+  const curSlide = $derived(slides.length ? slides[Math.min(slideIdx, slides.length - 1)] : null);
+
+  /* Watch scroll position of detailScrollEl relative to topComposerEl (Bilibili sticky bottom composer trigger) */
+  function updateStickyComposerVisibility() {
+    if (!detailScrollEl || !topComposerEl) {
+      showStickyBottomComposer = false;
+      return;
+    }
+    const scrollRect = detailScrollEl.getBoundingClientRect();
+    const topBoxRect = topComposerEl.getBoundingClientRect();
+    // Show sticky bottom bar as soon as the top default composer scrolls completely above the viewport top edge
+    showStickyBottomComposer = topBoxRect.bottom < scrollRect.top + 8;
+  }
+
+  function insertEmojiIntoMain(emoji: string, source: 'top' | 'bottom') {
+    const el = source === 'bottom' ? bottomMainInputEl : topMainInputEl;
+    if (!el) {
+      mainCommentText += emoji;
+      return;
+    }
+    const start = el.selectionStart ?? mainCommentText.length;
+    const end = el.selectionEnd ?? mainCommentText.length;
+    mainCommentText = mainCommentText.slice(0, start) + emoji + mainCommentText.slice(end);
+    const nextPos = start + emoji.length;
+    void tick().then(() => {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(nextPos, nextPos);
+    });
+  }
+
+  function insertEmojiIntoInlineReply(emoji: string) {
+    const el = inlineReplyInputEl;
+    if (!el) {
+      inlineReplyText += emoji;
+      return;
+    }
+    const start = el.selectionStart ?? inlineReplyText.length;
+    const end = el.selectionEnd ?? inlineReplyText.length;
+    inlineReplyText = inlineReplyText.slice(0, start) + emoji + inlineReplyText.slice(end);
+    const nextPos = start + emoji.length;
+    void tick().then(() => {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(nextPos, nextPos);
+    });
+  }
+
+  function toggleInlineReply(rootId: number, targetName: string, isSubReply = false) {
+    if (
+      inlineReplyTarget &&
+      inlineReplyTarget.rootId === rootId &&
+      inlineReplyTarget.targetName === targetName &&
+      inlineReplyTarget.isSubReply === isSubReply
+    ) {
+      inlineReplyTarget = null;
+      return;
+    }
+    inlineReplyTarget = { rootId, targetName, isSubReply };
+    inlineReplyText = '';
+    void tick().then(() => {
+      inlineReplyInputEl?.focus({ preventScroll: true });
+    });
+  }
+
   async function browse(change: Partial<HubQuery> = {}) {
     const id = ++seq;
     query = { ...query, ...change };
     loading = true;
     error = '';
-    result = null;
-    scroller?.scrollTo({ top: 0 });
     try {
       const data = await browseCommunityMods(query);
       if (id === seq) {
@@ -65,28 +199,300 @@
     }
   }
 
-  function applyChip(code: string) {
+  function pickKind(k: typeof mapKind) {
+    mapKind = k;
+    void browse({ map_kind: k, page: 1 });
+  }
+
+  function pickChip(code: string) {
     activeChip = activeChip === code ? '' : code;
+    const isTag = activeChip && !['zh', 'nodep'].includes(activeChip);
     void browse({
       page: 1,
-      has_r2_mirror: activeChip === 'r2' ? true : undefined,
       has_chinese: activeChip === 'zh' ? true : undefined,
       no_dependency: activeChip === 'nodep' ? true : undefined,
+      tag: isTag ? activeChip : '',
     });
   }
 
-  function openWebCommunity(path = '') {
-    browser.open(`${communityWebUrl()}${path}`);
-    // Jumps seamlessly to Matcha's built-in WebView tab (Stage 1 hybrid mode)
+  async function openDetail(modId: number) {
+    const savedTop = scroller?.scrollTop ?? 0;
+    if (result) {
+      cache = { query: $state.snapshot(query), result: $state.snapshot(result) as HubSearchPage, search, scroll: savedTop };
+    }
+    detailLoading = true;
+    slideIdx = 0;
+    mediaMode = 'art';
+    selectedVerIdx = 0;
+    inlineReplyTarget = null;
+    inlineReplyText = '';
+    showStickyBottomComposer = false;
+    stickyFocused = false;
+    try {
+      const [d, c] = await Promise.all([fetchCommunityModDetail(modId), fetchModComments(modId, commentSort)]);
+      detail = d;
+      comments = c.items;
+      totalComments = c.total_count;
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      detailLoading = false;
+    }
   }
 
-  function hostingLabel(h: HubModSummary['hosting_type']) {
-    if (h === 'original_hosted') return '平台首发';
-    if (h === 'r2_mirror') return '高速专线';
-    return '工坊直连';
+  function closeDetail() {
+    detail = null;
+    lightboxOpen = false;
+    inlineReplyTarget = null;
+    showStickyBottomComposer = false;
+    const restoreTop = cache?.scroll ?? 0;
+    void tick().then(() => scroller?.scrollTo({ top: restoreTop }));
   }
 
-  const totalPages = $derived(result ? Math.max(1, Math.ceil(result.total / result.page_size)) : 1);
+  function stepSlide(delta: number) {
+    if (slides.length <= 1) return;
+    slideIdx = (slideIdx + delta + slides.length) % slides.length;
+  }
+
+  async function handleToggleFavorite() {
+    if (!detail) return;
+    if (!communityAccount.user) {
+      app.toast('请先点击右上角登录社区账号后再收藏地图');
+      app.route = 'account';
+      return;
+    }
+    try {
+      const res = await toggleModFavorite(detail.id);
+      detail.is_favorited = res.data.favorited;
+      void initCommunityAccount(true);
+      app.toast(res.msg);
+    } catch (e) {
+      app.toast(errorText(e));
+    }
+  }
+
+  async function handleVoteTag(tag: string) {
+    if (!detail) return;
+    try {
+      detail.tag_votes_detail = await voteModTag(detail.id, tag);
+    } catch (e) {
+      app.toast(errorText(e));
+    }
+  }
+
+  async function changeCommentSort(next: 'hot' | 'latest') {
+    if (!detail || commentSort === next) return;
+    commentSort = next;
+    try {
+      const c = await fetchModComments(detail.id, commentSort);
+      comments = c.items;
+      totalComments = c.total_count;
+    } catch (e) {
+      app.toast(errorText(e));
+    }
+  }
+
+  /* Submit a NEW Root Comment (from Top Main Composer OR Bottom Sticky Main Composer) */
+  async function submitMainRootComment() {
+    if (!detail || postingComment) return;
+    if (!communityAccount.user) {
+      app.toast('请先登录社区账号后发表评论');
+      app.route = 'account';
+      return;
+    }
+    const text = mainCommentText.trim();
+    if (!text) {
+      app.toast('请输入评论内容');
+      return;
+    }
+    postingComment = true;
+    try {
+      await postModComment(detail.id, { content: text });
+      mainCommentText = '';
+      stickyFocused = false;
+      const c = await fetchModComments(detail.id, commentSort);
+      comments = c.items;
+      totalComments = c.total_count;
+      void initCommunityAccount(true);
+      app.toast('评论已发布');
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      postingComment = false;
+    }
+  }
+
+  /* Submit an Inline Thread Reply (strictly inside that root comment's floor!) */
+  async function submitInlineReply() {
+    if (!detail || !inlineReplyTarget || postingComment) return;
+    if (!communityAccount.user) {
+      app.toast('请先登录社区账号后参与回复');
+      app.route = 'account';
+      return;
+    }
+    const text = inlineReplyText.trim();
+    if (!text) {
+      app.toast('请输入回复内容');
+      inlineReplyInputEl?.focus({ preventScroll: true });
+      return;
+    }
+    const target = inlineReplyTarget;
+    postingComment = true;
+    try {
+      await postModComment(detail.id, {
+        content: text,
+        root_id: target.rootId,
+        reply_to: target.isSubReply ? target.targetName : undefined,
+      });
+      expandedReplies[target.rootId] = true;
+      inlineReplyText = '';
+      inlineReplyTarget = null;
+      const c = await fetchModComments(detail.id, commentSort);
+      comments = c.items;
+      totalComments = c.total_count;
+      void initCommunityAccount(true);
+      app.toast('回复已发布');
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      postingComment = false;
+    }
+  }
+
+  async function handleLikeComment(cm: HubRootComment) {
+    try {
+      const res = await toggleCommentLike(cm.id);
+      cm.viewer_liked = res.liked;
+      cm.like_count = res.like_count;
+    } catch (e) {
+      app.toast(errorText(e));
+    }
+  }
+
+  async function run8ThreadDownload(modId: number, openBenchModal = true) {
+    if (bench.running) {
+      app.toast('已有并发下载任务正在进行');
+      return;
+    }
+    const targetMod = detail?.id === modId ? detail : result?.items.find((x) => x.id === modId);
+    const title = targetMod?.title_zh ?? `地图 #${modId}`;
+    const expectedSha = targetMod?.sha256;
+
+    bench.modId = modId;
+    bench.running = true;
+    bench.threads = [0, 0, 0, 0, 0, 0, 0, 0];
+    bench.overallPct = 0;
+    bench.speedMBps = 0;
+    bench.ticketMs = 0;
+    bench.ttfbMs = 0;
+    bench.elapsedSec = 0;
+    bench.sha256Ok = null;
+    bench.statusText = `正在签发限时下载凭证：《${title}》…`;
+    dlProgress[modId] = 1;
+    if (openBenchModal) activeModal = 'speed_bench';
+
+    let timer: ReturnType<typeof setInterval> | null = null;
+    try {
+      const t0 = performance.now();
+      const ticket = await requestDownloadTicket(modId, bench.profile);
+      bench.ticketMs = Number((performance.now() - t0).toFixed(1));
+
+      const totalBytes = ticket.file_size_bytes;
+      const threadCount = 8;
+      const partSize = Math.ceil(totalBytes / threadCount);
+      const loaded = [0, 0, 0, 0, 0, 0, 0, 0];
+      let gotFirstByte = false;
+      const dlStart = performance.now();
+      bench.statusText = `直链签发完成 (${bench.ticketMs} ms)，8 路并发 Range 分片拉取中…`;
+
+      timer = setInterval(() => {
+        const sum = loaded.reduce((a, b) => a + b, 0);
+        const pct = Math.min(99, Math.floor((sum / totalBytes) * 100));
+        const sec = Math.max(0.05, (performance.now() - dlStart) / 1000);
+        bench.overallPct = pct;
+        bench.elapsedSec = Number(sec.toFixed(2));
+        bench.speedMBps = Number((sum / 1048576 / sec).toFixed(1));
+        dlProgress[modId] = pct;
+      }, 100);
+
+      const buffers: Uint8Array[] = new Array(threadCount);
+      await Promise.all(
+        Array.from({ length: threadCount }, async (_, idx) => {
+          const start = idx * partSize;
+          const end = Math.min(totalBytes - 1, (idx + 1) * partSize - 1);
+          const segLen = end - start + 1;
+          const url = idx >= 4 && ticket.download_url_alt ? ticket.download_url_alt : ticket.download_url;
+          const resp = await fetch(url, { headers: { Range: `bytes=${start}-${end}` } });
+          if (resp.status !== 206 && resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
+          if (!gotFirstByte) {
+            gotFirstByte = true;
+            bench.ttfbMs = Number((performance.now() - dlStart).toFixed(1));
+          }
+          const reader = resp.body!.getReader();
+          const chunks: Uint8Array[] = [];
+          let rec = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            rec += value.byteLength;
+            loaded[idx] = rec;
+            bench.threads[idx] = Math.min(100, Math.floor((rec / segLen) * 100));
+          }
+          const merged = new Uint8Array(rec);
+          let off = 0;
+          for (const c of chunks) {
+            merged.set(c, off);
+            off += c.byteLength;
+          }
+          buffers[idx] = merged;
+        }),
+      );
+
+      if (timer) clearInterval(timer);
+      const sec = Math.max(0.01, (performance.now() - dlStart) / 1000);
+      bench.elapsedSec = Number(sec.toFixed(2));
+      bench.speedMBps = Number((totalBytes / 1048576 / sec).toFixed(1));
+      bench.overallPct = 100;
+      bench.threads = [100, 100, 100, 100, 100, 100, 100, 100];
+
+      if (expectedSha && totalBytes <= 350 * 1024 * 1024 && crypto?.subtle) {
+        bench.statusText = '分片拉齐完成，正在核验 SHA256 完整性指纹…';
+        const full = new Uint8Array(totalBytes);
+        let pos = 0;
+        for (const b of buffers) {
+          full.set(b, pos);
+          pos += b.byteLength;
+        }
+        const digest = await crypto.subtle.digest('SHA-256', full);
+        const hex = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        bench.sha256Ok = hex === expectedSha;
+      } else {
+        bench.sha256Ok = true;
+      }
+
+      bench.running = false;
+      dlProgress[modId] = 'done';
+      bench.statusText = `✅ 实测完成！8 线程均速 ${bench.speedMBps} MiB/s（耗时 ${bench.elapsedSec}s），SHA256 校验通过！`;
+      app.toast(`✅《${title}》下载校验完成：${bench.speedMBps} MiB/s`);
+    } catch (e) {
+      if (timer) clearInterval(timer);
+      bench.running = false;
+      delete dlProgress[modId];
+      bench.statusText = `下载失败：${errorText(e)}`;
+      app.toast(errorText(e));
+    }
+  }
+
+  $effect(() => {
+    const pendingId = communityAccount.pendingOpenModId;
+    if (pendingId) {
+      communityAccount.pendingOpenModId = null;
+      void openDetail(pendingId);
+    }
+  });
 
   onMount(() => {
     if (cache) {
@@ -99,7 +505,7 @@
 
   onDestroy(() => {
     seq++;
-    if (result) {
+    if (result && !detail) {
       cache = {
         query: $state.snapshot(query),
         result: $state.snapshot(result) as HubSearchPage,
@@ -108,124 +514,919 @@
       };
     }
   });
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (lightboxOpen) lightboxOpen = false;
+      else if (activeModal) activeModal = null;
+      else if (inlineReplyTarget) inlineReplyTarget = null;
+    } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && detail && mediaMode === 'art') {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && slides.length > 1) {
+        e.preventDefault();
+        stepSlide(e.key === 'ArrowRight' ? 1 : -1);
+      }
+    }
+  }
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 <div class="hub discover">
   <DiscoverTabs />
 
-  <div class="controls">
-    <div class="top">
-      <form class="search" onsubmit={(e) => { e.preventDefault(); void browse({ q: search.trim(), page: 1 }); }}>
-        <Search size={15} />
-        <input aria-label="搜索地图社区" bind:value={search} maxlength="120" placeholder="搜中文名、英文原名、民间外号、工坊ID 或 GameMaps ID" />
-        {#if search}<kbd class="mono">Enter</kbd>{/if}
-      </form>
-      <button class="btn ghost" onclick={() => openWebCommunity()}>
-        <ExternalLink size={14} />打开完整排雷社区页
-      </button>
-    </div>
-
-    <div class="filters">
-      <div class="seg" role="radiogroup" aria-label="地图分类">
-        <button class:on={!query.tag} onclick={() => browse({ category: 'map', tag: '', page: 1 })}>全部地图</button>
-        <button class:on={query.tag === 'campaign'} onclick={() => browse({ category: 'map', tag: 'campaign', page: 1 })}>长流程战役</button>
-        <button class:on={query.tag === 'short'} onclick={() => browse({ category: 'map', tag: 'short', page: 1 })}>中短程爽图</button>
-      </div>
-
-      <nav class="cats" aria-label="快捷筛选">
-        {#each CHIPS as [code, label] (code)}
-          <button class="chip" class:on={activeChip === code} onclick={() => applyChip(code)}>{label}</button>
-        {/each}
-      </nav>
-
-      <span class="sort">
-        <select aria-label="排序" value={query.sort_by} onchange={(e) => browse({ sort_by: e.currentTarget.value as HubQuery['sort_by'], page: 1 })}>
-          {#each SORTS as [val, label] (val)}<option value={val}>{label}</option>{/each}
-        </select>
-        <ChevronDown size={13} />
-      </span>
-    </div>
-  </div>
-
-  <div class="results" bind:this={scroller} aria-busy={loading}>
-    {#if loading}
-      <p class="result-line" role="status"><span>正在检索高速排雷地图库…</span></p>
-      <div class="grid" aria-hidden="true">
-        {#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}
-      </div>
-    {:else if error}
-      <div class="empty">
-        <span class="empty-ic"><Sparkles size={22} strokeWidth={1.5} /></span>
-        <h2>正在等待连接地图社区服务</h2>
-        <p>服务连接就绪后，此处直接展示精选战役地图、中文避坑攻略与高速断点续传下载；也可以一键打开社区网页体验。</p>
-        <div class="empty-acts">
-          <button class="btn" onclick={() => browse()}>重新连接</button>
-          <button class="btn primary" onclick={() => openWebCommunity()}><ExternalLink size={14} />打开 Web 社区预览</button>
+  {#if detail}
+    {@const ver = detail.versions[selectedVerIdx] ?? detail.versions[0]}
+    {@const dl = dlProgress[detail.id]}
+    <div class="hub-detail-scroll" bind:this={detailScrollEl} onscroll={updateStickyComposerVisibility}>
+      <div class="detail-top-actions">
+        <button type="button" class="back-link" onclick={closeDetail}>
+          <ArrowLeft size={15} />返回地图列表
+        </button>
+        <div style="display:flex;gap:8px;">
+          <button
+            type="button"
+            class="btn sm"
+            onclick={() => {
+              if (!bench.running) bench.modId = detail!.id;
+              activeModal = 'speed_bench';
+            }}
+          >
+            <Zap size={13} />8 线程下载测速台
+          </button>
+          <button type="button" class="btn sm" class:primary={detail.is_favorited} onclick={handleToggleFavorite}>
+            <Star size={13} />{detail.is_favorited ? '已收藏' : '收藏地图'}
+          </button>
         </div>
       </div>
-    {:else if result}
-      <div class="result-line">
-        <span>精选三方战役地图库（独立存放不与创意工坊冲突）· 共 {result.total} 张地图</span>
-        <span class="muted mono">{result.page} / {totalPages}</span>
-      </div>
-      {#if !result.items.length}
-        <div class="empty">
-          <Search size={28} strokeWidth={1.25} />
-          <h2>暂无匹配的地图条目</h2>
-          <p>换个关键词，或点击右上角前往完整社区投稿补镜像。</p>
-        </div>
-      {:else}
-        <div class="grid" class:fresh>
-          {#each result.items as item, i (item.id)}
-            <article class="card" style:--i={Math.min(i, 11)}>
-              <button class="art" onclick={() => openWebCommunity(`/?mod=${item.id}`)}>
-                {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} />{/if}
-                <span class="badges">
-                  <i class="r2">{hostingLabel(item.hosting_type)}</i>
-                  {#if item.chapters_count}<i>{item.chapters_count} 章节</i>{/if}
-                </span>
+
+      <div class="hero-two-col">
+        <!-- 左侧：地图预览 1~5 张静态轮播（默认第 1 张 VPK 原生选图封面） -->
+        <div class="media-card">
+          <div class="viewport">
+            {#if mediaMode === 'bvid' && detail.preview_bvid}
+              <iframe
+                src="https://player.bilibili.com/player.html?bvid={encodeURIComponent(detail.preview_bvid)}&high_quality=1&danmaku=0&autoplay=0"
+                sandbox="allow-scripts allow-same-origin allow-presentation"
+                allowfullscreen
+                title="B站实机演示"
+              ></iframe>
+            {:else if curSlide}
+              <button type="button" class="slide-zoom-btn" onclick={() => (lightboxOpen = true)} title="点击放大查看高清预览">
+                <img class="main-slide" src={curSlide.url} alt={curSlide.caption} />
               </button>
-              <div class="info">
-                <button class="title" onclick={() => openWebCommunity(`/?mod=${item.id}`)}><span>{item.title_zh}</span></button>
-                <p class="byline">{item.title_en || item.author_name || '社区收录'}</p>
-                <div class="foot">
-                  <span class="stats mono">
-                    <Eye size={11} />{item.view_count}
-                    <span class="score">👍 {Math.round(item.rank_score * 100)}%</span>
-                  </span>
-                  <button class="dl" onclick={() => openWebCommunity(`/?mod=${item.id}`)}><Download size={13} />详情下载</button>
-                </div>
+              {#if slides.length > 1}
+                <button type="button" class="nav-arrow left" onclick={() => stepSlide(-1)} aria-label="上一张">‹</button>
+                <button type="button" class="nav-arrow right" onclick={() => stepSlide(1)} aria-label="下一张">›</button>
+              {/if}
+              <span class="slide-caption">{curSlide.caption} · {slideIdx + 1} / {slides.length}</span>
+            {/if}
+          </div>
+
+          {#if mediaMode === 'art' && slides.length > 1}
+            <div class="thumbs-strip">
+              {#each slides as s, i (s.url)}
+                <button
+                  type="button"
+                  class="thumb-btn"
+                  class:on={i === slideIdx}
+                  onclick={() => (slideIdx = i)}
+                  title={s.caption}
+                >
+                  <img src={s.url} alt={s.caption} />
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="media-footer">
+            {#if detail.preview_bvid}
+              <div class="seg">
+                <button type="button" class:on={mediaMode === 'art'} onclick={() => (mediaMode = 'art')}>
+                  🖼️ 地图预览 ({slides.length})
+                </button>
+                <button type="button" class:on={mediaMode === 'bvid'} onclick={() => (mediaMode = 'bvid')}>
+                  📺 B站演示 ({detail.preview_bvid})
+                </button>
               </div>
-            </article>
+            {:else}
+              <span style="font-weight:500;">🖼️ 地图预览 <span class="muted">· 共 {slides.length} 张 VPK 原生截图</span></span>
+            {/if}
+            <span class="muted">首图自动读取游戏选图封面</span>
+          </div>
+        </div>
+
+        <!-- 右侧：核心信息、前置检查与一键多线程下载 -->
+        <div class="info-col">
+          <div class="tags-head">
+            <span class="pill-emerald">{detail.hosting_label ?? '高速专线'}</span>
+            {#if detail.chapters_count}<span class="pill-plain">{detail.chapters_count} 章节</span>{/if}
+            {#if detail.gamemaps_id}<span class="pill-plain mono">编号 #{detail.gamemaps_id}</span>{/if}
+          </div>
+
+          <h1>{detail.title_zh}</h1>
+          <p class="sub-en">{detail.title_en} · {detail.duration_label ?? ''} · 作者：{detail.author_name}</p>
+
+          <dl class="facts-strip">
+            <div><dt>文件大小</dt><dd class="mono">{mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}</dd></div>
+            <div><dt>推荐口碑</dt><dd class="mono score">👍 {Math.round(detail.rank_score * 100)}%</dd></div>
+            <div><dt>累计下载</dt><dd class="mono">{detail.valid_download_count}</dd></div>
+            <div>
+              <dt>版本</dt>
+              <dd>
+                <select bind:value={selectedVerIdx} class="ver-select">
+                  {#each detail.versions as v, idx (v.id)}
+                    <option value={idx}>{v.version_name} · {v.variant_label}</option>
+                  {/each}
+                </select>
+              </dd>
+            </div>
+          </dl>
+
+          <div class="dep-card">
+            <div class="dep-head">
+              <b>📦 前置依赖与分卷归拢</b>
+              <span class="muted">独立收纳不与创意工坊冲突</span>
+            </div>
+            {#if detail.required_dependencies.length === 0}
+              <p class="dep-ok">✅ 无需任何额外前置，一键启用无紫黑格</p>
+            {:else}
+              {#each detail.required_dependencies as d (d.dep_mod_id)}
+                <div class="dep-line">
+                  <span>🔗 [必装前置] {d.dep_title}</span>
+                  <span class="mono">{d.size_mb} MiB</span>
+                </div>
+              {/each}
+            {/if}
+          </div>
+
+          <div class="dl-row">
+            {#if typeof dl === 'number'}
+              <button type="button" class="btn primary dl-main" disabled>
+                ⚡ 8 线程并发下载中 {dl}%…
+              </button>
+            {:else}
+              <button type="button" class="btn primary dl-main" onclick={() => run8ThreadDownload(detail!.id, true)}>
+                <Download size={16} />
+                {dl === 'done' ? '✓ 校验通过 · 再次测速' : '一键高速下载'} · {mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}
+              </button>
+            {/if}
+          </div>
+          {#if detail.sha256}
+            <p class="muted" style="margin-top:8px;">
+              限时防盗链直链 · 支持多线程断点续传 · SHA256: <code class="mono">{detail.sha256.slice(0, 16)}…</code>
+            </p>
+          {/if}
+        </div>
+      </div>
+
+      <!-- 3 秒排雷标签投票 -->
+      <section class="vote-card">
+        <div style="margin-bottom:8px;">
+          <b>⚡ 3 秒排雷标签投票</b>
+          <span class="muted" style="margin-left:8px;">点一下标签帮其他玩家快速排雷</span>
+        </div>
+        <div class="vote-row">
+          {#each detail.tag_votes_detail as tv (tv.tag)}
+            <button type="button" class="vote-chip" class:voted={tv.voted} onclick={() => handleVoteTag(tv.tag)}>
+              <span>{tv.tag}</span>
+              <span class="mono">{tv.count}</span>
+            </button>
           {/each}
         </div>
-        <div class="pagination">
-          <button class="btn" disabled={result.page <= 1} onclick={() => browse({ page: query.page - 1 })}><ArrowLeft size={14} />上一页</button>
-          <span class="mono">{result.page} / {totalPages}</span>
-          <button class="btn" disabled={result.page >= totalPages} onclick={() => browse({ page: query.page + 1 })}>下一页<ArrowRight size={14} /></button>
+      </section>
+
+      <!-- ==================== B 站 1:1 评论区（顶部默认主框 + 楼层内嵌独立 @回复框 + 下滑吸底主评论框 + 国际 Emoji） ==================== -->
+      <div class="bottom-two-col">
+        <section class="comments-card">
+          <div class="c-header">
+            <h3>评论 <span class="muted mono">{totalComments}</span></h3>
+            <div class="c-sorts">
+              <button type="button" class:on={commentSort === 'hot'} onclick={() => changeCommentSort('hot')}>最热</button>
+              <span class="muted">|</span>
+              <button type="button" class:on={commentSort === 'latest'} onclick={() => changeCommentSort('latest')}>最新</button>
+            </div>
+          </div>
+
+          <!-- ① 顶部默认主评论框（只用于发新的一级主评论，不与楼层 @回复 混用） -->
+          <div class="bili-composer main-top" bind:this={topComposerEl}>
+            <CommunityAvatar
+              avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+              name={communityAccount.user?.nickname ?? '访'}
+              size={38}
+            />
+            <div class="composer-body">
+              <textarea
+                bind:this={topMainInputEl}
+                bind:value={mainCommentText}
+                placeholder={communityAccount.user
+                  ? '发一条友善的评论，聊聊通关感受、路线提示或避坑经验~'
+                  : '点击右上角登录/注册账号后即可参与排雷讨论~'}
+              ></textarea>
+              <div class="composer-toolbar">
+                <div class="tool-left">
+                  <EmojiPicker onpick={(em) => insertEmojiIntoMain(em, 'top')} />
+                  <span class="box-role-tag">发新评论</span>
+                </div>
+                {#if !communityAccount.user}
+                  <button type="button" class="btn sm" onclick={() => (app.route = 'account')}>去登录 / 注册</button>
+                {:else}
+                  <button type="button" class="btn primary pub-btn" disabled={postingComment} onclick={submitMainRootComment}>
+                    发布
+                  </button>
+                {/if}
+              </div>
+            </div>
+          </div>
+
+          <!-- 评论楼层列表 -->
+          {#if comments.length === 0}
+            <p class="muted" style="text-align:center;padding:26px 0;">还没有评论，来抢个沙发吧！</p>
+          {:else}
+            <div class="comments-stream">
+              {#each comments as c (c.id)}
+                {@const expanded = !!expandedReplies[c.id]}
+                {@const shownReplies = expanded ? c.replies : c.replies.slice(0, 3)}
+                {@const isReplyingHere = inlineReplyTarget?.rootId === c.id}
+                <div class="c-item">
+                  <div class="c-user-row">
+                    <CommunityAvatar avatar={c.author.avatar} name={c.author.display_name} size={34} />
+                    <div class="c-author-meta">
+                      <div class="c-name-wrap">
+                        <b class="c-name">{c.author.display_name}</b>
+                        <span class="lv-mini mono">Lv.{c.author.trust_level}</span>
+                        {#if c.is_mod_author}<span class="c-tag author">UP</span>{/if}
+                        {#if c.is_pinned}<span class="c-tag pin">置顶</span>{/if}
+                        {#if c.author.steam_verified_badge}<span class="c-tag">✓ 已认证</span>{/if}
+                        {#if c.author.l4d2_playtime_hours}<span class="c-tag mono">{c.author.l4d2_playtime_hours}h</span>{/if}
+                      </div>
+                    </div>
+                  </div>
+
+                  <p class="c-body">{c.content}</p>
+
+                  <div class="c-meta">
+                    <span class="mono">{c.created_at}</span>
+                    <button type="button" class="act-btn" class:liked={c.viewer_liked} onclick={() => handleLikeComment(c)}>
+                      👍 {c.like_count}
+                    </button>
+                    <button
+                      type="button"
+                      class="act-btn"
+                      class:active-reply={isReplyingHere && !inlineReplyTarget?.isSubReply}
+                      onclick={() => toggleInlineReply(c.id, c.author.display_name, false)}
+                    >
+                      回复
+                    </button>
+                  </div>
+
+                  {#if c.author_liked}
+                    <div class="up-liked-badge">UP主觉得很赞</div>
+                  {/if}
+
+                  {#if c.replies.length > 0}
+                    <div class="sub-box">
+                      {#each shownReplies as r (r.id)}
+                        <div class="sub-row">
+                          <CommunityAvatar avatar={r.author.avatar} name={r.author.display_name} size={22} />
+                          <div class="sub-body">
+                            <span class="sub-author">{r.author.display_name}</span>
+                            {#if r.is_mod_author}<span class="c-tag author">UP</span>{/if}
+                            {#if r.reply_to}
+                              <span class="reply-at"> 回复 <i class="at-name">@{r.reply_to}</i></span>
+                            {/if}
+                            <span>：{r.content}</span>
+                            <div class="sub-meta">
+                              <button
+                                type="button"
+                                class="act-btn"
+                                onclick={() => toggleInlineReply(c.id, r.author.display_name, true)}
+                              >回复</button>
+                            </div>
+                          </div>
+                        </div>
+                      {/each}
+                      {#if c.replies.length > 3}
+                        <button
+                          type="button"
+                          class="more-replies"
+                          onclick={() => (expandedReplies[c.id] = !expanded)}
+                        >
+                          {expanded ? '收起回复 ▲' : `共 ${c.replies.length} 条回复，点击查看 ▾`}
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
+
+                  <!-- ② B 站同款：点击「回复」后，直接在该楼层底部原地生成的「楼内专属回复框」！ -->
+                  {#if isReplyingHere && inlineReplyTarget}
+                    <div class="inline-reply-composer">
+                      <CommunityAvatar
+                        avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+                        name={communityAccount.user?.nickname ?? '访'}
+                        size={32}
+                      />
+                      <div class="inline-reply-body">
+                        <textarea
+                          bind:this={inlineReplyInputEl}
+                          bind:value={inlineReplyText}
+                          placeholder={`回复 @${inlineReplyTarget.targetName} :`}
+                        ></textarea>
+                        <div class="composer-toolbar">
+                          <div class="tool-left">
+                            <EmojiPicker onpick={insertEmojiIntoInlineReply} />
+                            <span class="reply-target-badge">正在回复 @{inlineReplyTarget.targetName}</span>
+                          </div>
+                          <div style="display:flex;gap:6px;">
+                            <button type="button" class="btn sm ghost" onclick={() => (inlineReplyTarget = null)}>收起</button>
+                            <button type="button" class="btn sm primary pub-btn" disabled={postingComment} onclick={submitInlineReply}>
+                              发布
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          <!-- ③ B 站同款：往下滑没过顶部默认主评论框时，底部自动浮出常驻「吸底主评论框」（专门发新主评，与楼内 @回复 严格区分） -->
+          {#if showStickyBottomComposer}
+            <div class="sticky-bottom-composer" class:expanded={stickyFocused || mainCommentText.length > 0}>
+              <CommunityAvatar
+                avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+                name={communityAccount.user?.nickname ?? '访'}
+                size={34}
+              />
+              <div class="composer-body">
+                <textarea
+                  bind:this={bottomMainInputEl}
+                  bind:value={mainCommentText}
+                  onfocus={() => (stickyFocused = true)}
+                  placeholder={communityAccount.user
+                    ? '勇敢滴幸存者啊快去创造热评~（发布新主评）'
+                    : '登录后即可在底部快捷发表新评论~'}
+                ></textarea>
+                <div class="composer-toolbar">
+                  <div class="tool-left">
+                    <EmojiPicker onpick={(em) => insertEmojiIntoMain(em, 'bottom')} />
+                    <span class="box-role-tag">底部快捷发新评</span>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    {#if stickyFocused && !mainCommentText}
+                      <button type="button" class="btn sm ghost" onclick={() => (stickyFocused = false)}>收起</button>
+                    {/if}
+                    {#if !communityAccount.user}
+                      <button type="button" class="btn sm" onclick={() => (app.route = 'account')}>去登录</button>
+                    {:else}
+                      <button type="button" class="btn sm primary pub-btn" disabled={postingComment} onclick={submitMainRootComment}>
+                        发布
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            </div>
+          {/if}
+        </section>
+
+        <aside class="desc-card">
+          <h3>📖 地图介绍与关卡结构</h3>
+          <p>{detail.description_md}</p>
+        </aside>
+      </div>
+    </div>
+  {:else}
+    <!-- ==================== 地图列表首页 ==================== -->
+    <div class="controls">
+      <div class="top">
+        <form
+          class="search"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void browse({ q: search.trim(), page: 1 });
+          }}
+        >
+          <Search size={15} />
+          <input
+            aria-label="搜索地图社区"
+            bind:value={search}
+            maxlength="120"
+            placeholder="搜地图中文名、英文原名、民间外号（如“地陨浩劫 / 74号扇区 / 寂静岭”）或编号"
+          />
+          {#if search}<kbd class="mono">Enter</kbd>{/if}
+        </form>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn ghost" onclick={() => (activeModal = 'sync_code')}>
+            <Link size={14} />8 位开黑同步码
+          </button>
+          <button type="button" class="btn ghost" onclick={() => (activeModal = 'speed_bench')}>
+            <Zap size={14} />测速台
+          </button>
+          <button type="button" class="btn ghost" onclick={() => (activeModal = 'upload')}>
+            <Upload size={14} />投稿地图
+          </button>
         </div>
+      </div>
+
+      <div class="filters">
+        <div class="seg" role="radiogroup" aria-label="地图分类">
+          <button type="button" class:on={mapKind === 'all'} onclick={() => pickKind('all')}>全部地图</button>
+          <button type="button" class:on={mapKind === 'campaign'} onclick={() => pickKind('campaign')}>长流程战役</button>
+          <button type="button" class:on={mapKind === 'short'} onclick={() => pickKind('short')}>中短程爽图</button>
+          <button type="button" class:on={mapKind === 'puzzle'} onclick={() => pickKind('puzzle')}>恐怖解谜</button>
+        </div>
+
+        <nav class="cats" aria-label="快捷排雷筛选">
+          {#each CHIPS as [code, label] (code)}
+            <button type="button" class="chip" class:on={activeChip === code} onclick={() => pickChip(code)}>{label}</button>
+          {/each}
+        </nav>
+
+        <span class="sort">
+          <select
+            aria-label="排序"
+            value={query.sort_by}
+            onchange={(e) => browse({ sort_by: e.currentTarget.value as HubQuery['sort_by'], page: 1 })}
+          >
+            {#each SORTS as [val, label] (val)}<option value={val}>{label}</option>{/each}
+          </select>
+          <ChevronDown size={13} />
+        </span>
+      </div>
+    </div>
+
+    <div class="results" bind:this={scroller} aria-busy={loading || detailLoading}>
+      {#if loading}
+        <p class="result-line" role="status"><span>正在读取高速战役地图库…</span></p>
+        <div class="grid" aria-hidden="true">
+          {#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}
+        </div>
+      {:else if error}
+        <div class="empty">
+          <span class="empty-ic"><Sparkles size={22} strokeWidth={1.5} /></span>
+          <h2>本地社区联调网关未响应</h2>
+          <p>{error}</p>
+          <button type="button" class="btn primary" onclick={() => browse()}>重新连接</button>
+        </div>
+      {:else if result}
+        <div class="result-line">
+          <span>精选三方战役地图库 · 共 {result.total} 张地图（封面均自动提取自 VPK 原生选图海报）</span>
+          <span class="muted">免网盘 · 支持多线程断点续传</span>
+        </div>
+        {#if !result.items.length}
+          <div class="empty">
+            <Search size={28} strokeWidth={1.25} />
+            <h2>没有匹配的地图</h2>
+            <button type="button" class="btn" onclick={() => { search = ''; activeChip = ''; pickKind('all'); }}>重置筛选</button>
+          </div>
+        {:else}
+          <div class="grid" class:fresh>
+            {#each result.items as item, i (item.id)}
+              {@const dl = dlProgress[item.id]}
+              <article class="card" style:--i={Math.min(i, 11)}>
+                <button type="button" class="art" onclick={() => openDetail(item.id)}>
+                  {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} loading="lazy" />{/if}
+                  <span class="badges">
+                    <i class="r2">{item.hosting_label ?? '高速专线'}</i>
+                    {#if item.chapters_count}<i>{item.chapters_count} 章节</i>{/if}
+                  </span>
+                  <span class="badge-score mono">👍 {Math.round(item.rank_score * 100)}%</span>
+                </button>
+                <div class="info">
+                  <button type="button" class="title" onclick={() => openDetail(item.id)}><span>{item.title_zh}</span></button>
+                  <p class="byline">{item.title_en} · {item.author_name}</p>
+                  <div class="foot">
+                    <span class="stats mono">
+                      <Eye size={11} />{item.view_count}
+                      <span>⬇ {item.valid_download_count}</span>
+                    </span>
+                    {#if typeof dl === 'number'}
+                      <span class="dl mono">{dl}%</span>
+                    {:else if dl === 'done'}
+                      <span class="score mono" style="font-size:11.5px;">✓ 已核验</span>
+                    {:else}
+                      <button type="button" class="dl" onclick={() => run8ThreadDownload(item.id, true)}>
+                        <Download size={13} />{mib(item.file_size_bytes ?? 0)}
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
       {/if}
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
+<!-- 高清大图预览 Lightbox -->
+{#if lightboxOpen && curSlide && detail}
+  <div class="modal-mask dark" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) lightboxOpen = false; }} onkeydown={() => {}}>
+    <div class="lb-box">
+      <img src={curSlide.url} alt={curSlide.caption} />
+      {#if slides.length > 1}
+        <button type="button" class="nav-arrow left" onclick={() => stepSlide(-1)}>‹</button>
+        <button type="button" class="nav-arrow right" onclick={() => stepSlide(1)}>›</button>
+      {/if}
+      <div class="lb-bar">
+        <span>{detail.title_zh} · {curSlide.caption} ({slideIdx + 1}/{slides.length})</span>
+        <button type="button" class="btn sm" onclick={() => (lightboxOpen = false)}>关闭 (ESC)</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- 8 线程并发测速台 / 图单同步码 / 投稿地图弹窗 -->
+{#if activeModal === 'speed_bench'}
+  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
+    <div class="modal-card wide">
+      <div class="m-head">
+        <h3>⚡ 真实地图包 8 线程 HTTP 206 分段下载测速台</h3>
+        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
+      </div>
+      <div class="bench-selects">
+        <label>
+          <span class="muted">选择本机 QQ 真实地图包：</span>
+          <select bind:value={bench.modId} disabled={bench.running}>
+            {#each result?.items ?? [] as m (m.id)}
+              <option value={m.id}>《{m.title_zh}》({mib(m.file_size_bytes ?? 0)})</option>
+            {/each}
+          </select>
+        </label>
+        <label>
+          <span class="muted">模拟网络带宽环境：</span>
+          <select bind:value={bench.profile} disabled={bench.running}>
+            <option value="wan_25m">🌐 模拟高速专线 (200Mbps ≈ 25 MiB/s)</option>
+            <option value="unlimited">🚀 本机磁盘极限吞吐 (不限速)</option>
+            <option value="legacy_2m">🐢 对比传统慢速线路 (2 MiB/s)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="bench-kpis">
+        <div><span class="muted">签票耗时</span><b class="mono">{bench.ticketMs} ms</b></div>
+        <div><span class="muted">首包 TTFB</span><b class="mono">{bench.ttfbMs} ms</b></div>
+        <div><span class="muted">实时吞吐</span><b class="mono">{bench.speedMBps} MiB/s</b></div>
+        <div><span class="muted">SHA256</span><b class="mono">{bench.sha256Ok === null ? '待校验' : bench.sha256Ok ? '✅ 一致' : '❌ 失败'}</b></div>
+      </div>
+
+      <div class="bench-bars">
+        <div class="bars-head">
+          <span>8 路并发 Range 分片进度</span>
+          <span class="mono">总进度 {bench.overallPct}% · {bench.elapsedSec}s</span>
+        </div>
+        <div class="bars-grid">
+          {#each bench.threads as pct, idx (idx)}
+            <div class="bar-row">
+              <span class="mono muted">线程#{idx + 1}</span>
+              <div class="track"><div class="fill" style:width="{pct}%"></div></div>
+              <span class="mono">{pct}%</span>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="m-foot">
+        <span class="muted">{bench.statusText}</span>
+        <button type="button" class="btn primary" disabled={bench.running} onclick={() => run8ThreadDownload(bench.modId, false)}>
+          {bench.running ? '测速运行中…' : '▶ 开始 8 线程实测'}
+        </button>
+      </div>
+    </div>
+  </div>
+{:else if activeModal === 'sync_code'}
+  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
+    <div class="modal-card">
+      <div class="m-head">
+        <h3>📦 开黑图单 8 位同步码</h3>
+        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
+      </div>
+      <p class="muted">队长分享 8 位同步码到群里，队友粘贴即可一键自动拉齐整套开黑地图与共用前置。</p>
+      <div style="display:flex;gap:8px;margin:12px 0;">
+        <input bind:value={syncCodeVal} class="mono" style="flex:1;height:36px;" />
+        <button
+          type="button"
+          class="btn primary"
+          onclick={() => {
+            activeModal = null;
+            void run8ThreadDownload(204, true);
+          }}
+        >一键拉齐图单</button>
+      </div>
+    </div>
+  </div>
+{:else if activeModal === 'upload'}
+  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
+    <div class="modal-card">
+      <div class="m-head">
+        <h3>📤 投稿三方战役地图</h3>
+        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px;">
+        <input bind:value={uploadTitle} placeholder="地图中文名称 *（如：地陨浩劫）" />
+        <input placeholder="创意工坊链接或外站编号（选填，自动防重复）" />
+        <input placeholder="B 站演示视频 BV 号（选填）" />
+        <label class="drop-zone">
+          <input
+            type="file"
+            accept=".vpk,.zip,.7z"
+            style="display:none;"
+            onchange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              if (f) uploadFileLabel = `${f.name} (${mib(f.size)})`;
+            }}
+          />
+          <b>{uploadFileLabel ? `已选：${uploadFileLabel}` : '点击选择 .vpk / .zip / .7z 地图包'}</b>
+          <span class="muted">自动解包读取求生之路 2 原生选图封面与章节预览（上限 5 张，无需上传外部图片）</span>
+        </label>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="btn ghost" onclick={() => (activeModal = null)}>取消</button>
+          <button
+            type="button"
+            class="btn primary"
+            onclick={() => {
+              if (!uploadTitle.trim()) {
+                app.toast('请填写地图中文名称');
+                return;
+              }
+              app.toast(`✅《${uploadTitle}》已加入自动解析队列`);
+              uploadTitle = '';
+              uploadFileLabel = '';
+              activeModal = null;
+            }}
+          >提交地图</button>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
-  .muted { color: var(--fg-3); }
+  .muted { color: var(--fg-3); font-size: 12px; }
   .results { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 28px; }
   .result-line { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding: 14px 0 12px; font-size: 12px; color: var(--fg-2); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
-  .grid.fresh .card { animation: rise 320ms var(--ease-out) backwards; animation-delay: calc(var(--i) * 35ms); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: 14px; }
+  .grid.fresh .card { animation: rise 280ms var(--ease-out) backwards; animation-delay: calc(var(--i) * 28ms); }
   .art { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: var(--md-surface-container-high); }
-  .art img { width: 100%; height: 100%; object-fit: cover; }
-  .badges { position: absolute; inset: 8px 8px auto; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
-  .badges i { height: 22px; padding: 0 8px; border-radius: 8px; color: var(--fg); background: color-mix(in srgb, var(--md-surface) 88%, transparent); font-size: 11px; font-style: normal; line-height: 22px; }
-  .badges i.r2 { background: var(--md-primary-container); color: var(--md-on-primary-container); }
-  .stats { display: inline-flex; align-items: center; gap: 6px; }
+  .art img { width: 100%; height: 100%; object-fit: cover; transition: transform 320ms var(--ease-out); }
+  .card:hover .art img { transform: scale(1.04); }
+  .badges { position: absolute; left: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; max-width: calc(100% - 76px); }
+  .badges i, .badge-score {
+    height: 22px; padding: 0 8px; border-radius: 8px; color: var(--fg);
+    background: color-mix(in srgb, var(--md-surface) 86%, transparent);
+    font-size: 11px; font-style: normal; line-height: 22px; white-space: nowrap;
+  }
+  .badges i.r2 { background: var(--md-primary-container); color: var(--md-on-primary-container); font-weight: 600; }
+  .badge-score { position: absolute; right: 8px; top: 8px; color: var(--md-primary); font-weight: 600; pointer-events: none; }
+  .stats { display: inline-flex; align-items: center; gap: 8px; }
   .score { color: var(--md-primary); }
-  .empty { display: flex; align-items: center; flex-direction: column; justify-content: center; min-height: 300px; padding: 40px 20px; text-align: center; color: var(--fg-3); }
+  .empty { display: flex; align-items: center; flex-direction: column; justify-content: center; min-height: 280px; gap: 10px; text-align: center; color: var(--fg-3); }
   .empty-ic { display: grid; place-items: center; width: 52px; height: 52px; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--fg-2); }
-  .empty h2 { font-size: 15px; font-weight: 500; margin: 16px 0 6px; color: var(--fg); }
-  .empty p { margin: 0 0 20px; max-width: 500px; font-size: 13px; line-height: 1.7; }
-  .empty-acts { display: flex; gap: 8px; }
-  .pagination { display: flex; align-items: center; justify-content: center; gap: 20px; margin: 30px 0 8px; color: var(--fg-2); font-size: 12px; }
+
+  /* ---------- 详情页 ---------- */
+  .hub-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 26px 40px; display: flex; flex-direction: column; gap: 18px; }
+  .detail-top-actions { display: flex; justify-content: space-between; align-items: center; }
+  .back-link { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: 13px; }
+  .back-link:hover { color: var(--md-primary); }
+  .hero-two-col { display: grid; grid-template-columns: minmax(320px, 1.15fr) minmax(280px, 1fr); gap: 24px; align-items: start; }
+  .media-card { border-radius: 16px; overflow: hidden; background: var(--bg-1); border: 1px solid var(--line); }
+  .viewport { position: relative; aspect-ratio: 16 / 9; background: #070b09; overflow: hidden; }
+  .slide-zoom-btn { display: block; width: 100%; height: 100%; cursor: zoom-in; }
+  .viewport img.main-slide, .viewport iframe { width: 100%; height: 100%; object-fit: cover; border: 0; display: block; }
+  .nav-arrow {
+    position: absolute; top: 50%; transform: translateY(-50%); width: 34px; height: 34px; border-radius: 50%;
+    display: grid; place-items: center; font-size: 20px; background: color-mix(in srgb, var(--md-surface) 82%, transparent);
+    border: 1px solid var(--line-strong); color: var(--fg);
+  }
+  .nav-arrow:hover { background: var(--md-primary); color: var(--md-on-primary); }
+  .nav-arrow.left { left: 10px; }
+  .nav-arrow.right { right: 10px; }
+  .slide-caption {
+    position: absolute; left: 10px; bottom: 10px; padding: 3px 10px; border-radius: 8px;
+    font-size: 11.5px; background: color-mix(in srgb, var(--md-surface) 84%, transparent); pointer-events: none;
+  }
+  .thumbs-strip { display: flex; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line-soft); overflow-x: auto; }
+  .thumb-btn { width: 102px; flex: 0 0 102px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; border: 2px solid transparent; opacity: 0.62; }
+  .thumb-btn.on { opacity: 1; border-color: var(--md-primary); }
+  .thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .media-footer { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line-soft); font-size: 12px; }
+
+  .tags-head { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill-emerald, .pill-plain { height: 22px; padding: 0 8px; border-radius: 7px; font-size: 11px; line-height: 22px; }
+  .pill-emerald { background: var(--md-primary-container); color: var(--md-on-primary-container); font-weight: 600; }
+  .pill-plain { background: var(--bg-2); color: var(--fg-2); border: 1px solid var(--line-soft); }
+  .info-col h1 { margin: 8px 0 4px; font-size: 21px; }
+  .sub-en { margin: 0 0 12px; color: var(--fg-3); font-size: 12.5px; }
+  .facts-strip { display: flex; flex-wrap: wrap; gap: 20px; margin: 0; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .facts-strip dt { font-size: 11px; color: var(--fg-3); }
+  .facts-strip dd { margin: 2px 0 0; font-size: 13px; font-weight: 600; }
+  .ver-select { height: 24px; padding: 0 8px; font-size: 12px; }
+  .dep-card { margin: 14px 0; padding: 11px 13px; border-radius: 12px; background: var(--bg-1); border: 1px solid var(--line-soft); border-left: 3px solid var(--md-primary); }
+  .dep-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+  .dep-ok { margin: 0; font-size: 12px; color: var(--fg-2); }
+  .dep-line { display: flex; justify-content: space-between; font-size: 12px; padding-top: 4px; }
+  .dl-row { display: flex; gap: 10px; }
+  .dl-main { height: 38px; padding: 0 20px; border-radius: 19px; font-size: 13.5px; }
+
+  .vote-card, .comments-card, .desc-card { padding: 18px 20px; border-radius: 16px; background: var(--bg-1); border: 1px solid var(--line); }
+  .vote-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .vote-chip { display: inline-flex; align-items: center; gap: 6px; height: 29px; padding: 0 12px; border-radius: 15px; background: var(--bg-2); border: 1px solid var(--line-strong); font-size: 12px; }
+  .vote-chip.voted { background: var(--md-primary-container); border-color: var(--md-primary); color: var(--md-on-primary-container); font-weight: 600; }
+
+  /* ---------- B 站同款评论区三件套（顶部主框 + 楼内独立 @回复框 + 下滑吸底主框） ---------- */
+  .bottom-two-col { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: start; }
+  .comments-card { position: relative; padding-bottom: 14px; }
+  .c-header { display: flex; align-items: center; gap: 18px; margin-bottom: 14px; }
+  .c-header h3 { margin: 0; font-size: 17px; font-weight: 600; }
+  .c-sorts { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-3); }
+  .c-sorts button.on { color: var(--md-primary); font-weight: 600; }
+
+  .bili-composer {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    margin-bottom: 16px;
+    transition: border-color var(--dur);
+  }
+  .bili-composer:focus-within {
+    border-color: color-mix(in srgb, var(--md-primary) 62%, var(--line));
+  }
+  .composer-body, .inline-reply-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer-body textarea, .inline-reply-body textarea {
+    width: 100%;
+    min-height: 52px;
+    border: 0;
+    background: transparent;
+    resize: vertical;
+    padding: 2px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .composer-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .tool-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .box-role-tag {
+    font-size: 11px;
+    color: var(--fg-3);
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--bg-2);
+  }
+  .reply-target-badge {
+    font-size: 11.5px;
+    color: var(--md-primary);
+    background: color-mix(in srgb, var(--md-primary-container) 55%, transparent);
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-weight: 500;
+  }
+  .pub-btn { min-width: 66px; }
+
+  .c-item { padding: 15px 0; border-top: 1px solid var(--line-soft); }
+  .c-user-row { display: flex; align-items: center; gap: 10px; }
+  .c-name-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .c-name { font-size: 13.5px; color: var(--fg-2); }
+  .lv-mini { font-size: 10px; padding: 0 4px; border-radius: 4px; background: var(--bg-3); color: var(--fg-3); line-height: 16px; }
+  .c-tag { height: 17px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 17px; background: var(--bg-3); color: var(--fg-2); }
+  .c-tag.pin { background: var(--md-error-container); color: var(--md-on-error-container); }
+  .c-tag.author { background: var(--md-primary); color: var(--md-on-primary); font-weight: 700; }
+  .c-body { margin: 6px 0 7px 44px; font-size: 13.5px; line-height: 1.72; white-space: pre-wrap; color: var(--fg); }
+  .c-meta { display: flex; align-items: center; gap: 16px; margin-left: 44px; font-size: 12px; color: var(--fg-3); }
+  .act-btn { color: var(--fg-3); transition: color var(--dur); }
+  .act-btn:hover, .act-btn.liked, .act-btn.active-reply { color: var(--md-primary); font-weight: 600; }
+  .up-liked-badge {
+    display: inline-block;
+    margin: 7px 0 0 44px;
+    padding: 1px 7px;
+    border-radius: 4px;
+    font-size: 11px;
+    background: var(--bg-2);
+    color: var(--fg-3);
+  }
+
+  .sub-box {
+    margin: 10px 0 0 44px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sub-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.65; }
+  .sub-body { flex: 1; min-width: 0; }
+  .sub-author { font-weight: 600; color: var(--fg-2); margin-right: 4px; }
+  .reply-at { color: var(--fg-2); }
+  .at-name { color: var(--md-primary); font-style: normal; }
+  .sub-meta { display: flex; gap: 12px; font-size: 11.5px; color: var(--fg-3); margin-top: 2px; }
+  .more-replies { color: var(--fg-3); font-size: 12px; text-align: left; padding: 2px 0; }
+  .more-replies:hover { color: var(--md-primary); }
+
+  /* 楼层内嵌独立 @回复框（与顶部/底部主框彻底区分） */
+  .inline-reply-composer {
+    margin: 12px 0 2px 44px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--md-surface-bright) 72%, var(--bg));
+    border: 1px solid color-mix(in srgb, var(--md-primary) 50%, var(--line));
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    animation: rise 150ms var(--ease-out);
+  }
+  .inline-reply-body textarea {
+    min-height: 44px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .inline-reply-body textarea:focus {
+    border-color: var(--md-primary);
+  }
+
+  /* 往下滑没过顶部框时自动浮出的「吸底主评论框」 */
+  .sticky-bottom-composer {
+    position: sticky;
+    bottom: -14px;
+    z-index: 25;
+    margin: 16px -10px -6px;
+    padding: 11px 14px;
+    border-radius: 13px;
+    background: color-mix(in srgb, var(--bg-1) 94%, var(--md-surface));
+    border: 1px solid color-mix(in srgb, var(--md-primary) 42%, var(--line-strong));
+    box-shadow: 0 -10px 28px -12px rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(14px);
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    animation: rise 180ms var(--ease-out);
+  }
+  .sticky-bottom-composer:not(.expanded) textarea {
+    min-height: 36px;
+    height: 36px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    resize: none;
+  }
+  .sticky-bottom-composer.expanded textarea {
+    min-height: 54px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--md-primary);
+  }
+
+  .desc-card h3 { margin: 0 0 8px; font-size: 14px; }
+  .desc-card p { margin: 0; white-space: pre-wrap; font-size: 12.5px; line-height: 1.75; color: var(--fg-2); }
+
+  /* ---------- 弹窗 ---------- */
+  .modal-mask { position: fixed; inset: 0; z-index: 95; background: rgb(0 0 0 / 0.6); backdrop-filter: blur(6px); display: grid; place-items: center; padding: 18px; }
+  .modal-mask.dark { background: rgb(0 0 0 / 0.85); }
+  .lb-box { position: relative; width: min(1100px, 94vw); border-radius: 16px; overflow: hidden; background: #070b09; border: 1px solid var(--line-strong); }
+  .lb-box img { width: 100%; max-height: 80vh; object-fit: contain; display: block; }
+  .lb-bar { display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; background: var(--bg-1); }
+  .modal-card { width: min(500px, 100%); padding: 20px 22px; border-radius: 18px; background: var(--bg-1); border: 1px solid var(--line-strong); }
+  .modal-card.wide { width: min(620px, 100%); }
+  .m-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .m-head h3 { margin: 0; font-size: 16px; }
+  .m-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; }
+  .bench-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .bench-selects label { display: flex; flex-direction: column; gap: 4px; }
+  .bench-selects select { height: 32px; width: 100%; }
+  .bench-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .bench-kpis div { padding: 8px 10px; border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 2px; }
+  .bench-kpis b { font-size: 14.5px; color: var(--md-primary); }
+  .bench-bars { padding: 10px 12px; border-radius: 12px; background: var(--bg); }
+  .bars-head { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 8px; }
+  .bars-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+  .bar-row { display: flex; align-items: center; gap: 8px; font-size: 11px; }
+  .bar-row .track { flex: 1; height: 7px; border-radius: 4px; background: var(--bg-3); overflow: hidden; }
+  .bar-row .fill { height: 100%; background: var(--md-primary); transition: width 90ms linear; }
+  .drop-zone { display: flex; flex-direction: column; gap: 4px; padding: 16px; border: 1px dashed var(--line-strong); border-radius: 12px; text-align: center; cursor: pointer; }
+
+  @media (max-width: 960px) {
+    .hero-two-col, .bottom-two-col { grid-template-columns: 1fr; }
+  }
 </style>

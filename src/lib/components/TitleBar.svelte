@@ -18,7 +18,10 @@
   import Cog from '@lucide/svelte/icons/settings';
   import Toggle from './Toggle.svelte';
   import FriendServers from './FriendServers.svelte';
+  import CommunityAvatar from './CommunityAvatar.svelte';
   import { app } from '../stores/app.svelte';
+  import { communityAccount } from '../stores/community-account.svelte';
+  import { steam, loadSteamProfile } from '../stores/steam.svelte';
   import { theme } from '../theme/theme.svelte';
   import { downloads } from '../stores/downloads.svelte';
   import { left } from '../stores/transfer.svelte';
@@ -28,7 +31,17 @@
 
   let logo: HTMLButtonElement;
   let vpkOver = $state(false);
+  const accUser = $derived(communityAccount.user);
+  const accName = $derived(
+    accUser
+      ? (accUser.steam_bound && accUser.name_mode === 'steam_name' && accUser.steam_persona_name
+          ? accUser.steam_persona_name
+          : accUser.nickname)
+      : '我的 / 登录',
+  );
+  const accAvatar = $derived(accUser?.avatar ?? steam.profile?.avatar ?? 'preset:bill');
   onMount(() => {
+    void loadSteamProfile();
     if (!desktop) return;
     const listener = onFileDrop(event => {
       vpkOver = event.type === 'enter' || event.type === 'over';
@@ -115,6 +128,17 @@
 
   <div class="side right" data-tauri-drag-region>
   <div class="tools">
+    <button
+      class="acc-pill"
+      class:on={app.route === 'account'}
+      title={accUser ? `我的社区主页 · ${accName}` : '登录 / 注册地图社区账号'}
+      data-sfx="tab"
+      onclick={() => (app.route = 'account')}
+    >
+      <CommunityAvatar avatar={accAvatar} name={accName} size={21} online={!!accUser} />
+      <span class="acc-name">{accName}</span>
+      {#if accUser}<i class="acc-lv mono">Lv.{accUser.trust_level}</i>{/if}
+    </button>
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
     <button class="tb" class:on={app.agentOpen} title="茶茶（Ctrl+K）" aria-label="茶茶" data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)}><Sparkles size={15} /></button>
     <button class="tb" class:on={app.route === 'settings'} title="设置" aria-label="设置" data-sfx="tab" onclick={() => (app.route = 'settings')}><Cog size={15} /></button>
@@ -200,7 +224,20 @@
   @keyframes beat { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
   /* 右侧工具和窗口按钮同一种样式：不加底，只在悬停时出底色；中间一道细线隔开 */
-  .tools { display: flex; align-items: center; gap: 2px; padding-right: 6px; margin-right: 2px; border-right: 1px solid color-mix(in srgb, var(--md-on-surface) 18%, transparent); }
+  .tools { display: flex; align-items: center; gap: 3px; padding-right: 6px; margin-right: 2px; border-right: 1px solid color-mix(in srgb, var(--md-on-surface) 18%, transparent); }
+  .acc-pill {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 5px;
+    border-radius: 15px; background: color-mix(in srgb, var(--md-surface) 66%, transparent);
+    border: 1px solid var(--island-line); color: var(--fg); font-size: 12.5px; max-width: 190px;
+    transition: background var(--dur), border-color var(--dur), transform 150ms var(--ease-out);
+  }
+  .acc-pill:hover { background: var(--bg-2); border-color: var(--line-strong); }
+  .acc-pill.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); border-color: color-mix(in srgb, var(--md-primary) 45%, transparent); font-weight: 600; }
+  .acc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acc-lv {
+    height: 18px; padding: 0 6px; border-radius: 9px; font-style: normal; font-size: 10.5px; line-height: 18px;
+    background: color-mix(in srgb, var(--md-primary-container) 85%, transparent); color: var(--md-on-primary-container); flex: none;
+  }
   .tb :global(svg) { filter: drop-shadow(0 1px 2px var(--bar-halo)); }
   .sound { position: relative; display: grid; place-items: center; }
   .tb { width: 36px; height: 30px; border-radius: 10px; display: grid; place-items: center; color: var(--bar-ink); transition: color var(--dur), background var(--dur); }

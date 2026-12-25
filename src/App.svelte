@@ -8,6 +8,7 @@
   import Discover from './lib/pages/Discover.svelte';
   import Downloads from './lib/pages/Downloads.svelte';
   import Settings from './lib/pages/Settings.svelte';
+  import Account from './lib/pages/Account.svelte';
   import Plugins from './lib/pages/Plugins.svelte';
   import Servers from './lib/pages/Servers.svelte';
   import AgentPanel from './lib/agent/AgentPanel.svelte';
@@ -30,6 +31,7 @@
   import { watchShortcutDrops } from './lib/api/vpk-shell';
   import { startCheckup } from './lib/agent/checkup.svelte';
   import { initSettingsSync } from './lib/stores/settings-sync.svelte';
+  import { initCommunityAccount } from './lib/stores/community-account.svelte';
 
   // 尽早套上配色，避免首帧闪默认色
   void initTheme();
@@ -41,6 +43,7 @@
 
   onMount(() => {
     sfx.setMusicHost(true);
+    void initCommunityAccount();
     const onVisibility = () => (pageHidden = document.hidden);
     document.addEventListener('visibilitychange', onVisibility);
     // Keep the CLI connection independent of whether the assistant panel is open.
@@ -138,6 +141,7 @@
           {#if app.capabilities.mods}<Mods />{:else}<PendingFeature title="VPK 管理" detail="VPK 扫描、覆盖路径分析和方案应用正在接入。当前可先管理 Matcha DLL 模组。" />{/if}
         {:else if app.route === 'downloads'}<Downloads />
         {:else if app.route === 'settings'}<Settings />
+        {:else if app.route === 'account'}<Account />
         {:else if app.route === 'plugins'}<Plugins />
         {:else if app.route === 'servers'}
           {#if app.capabilities.servers}<Servers />{:else}<PendingFeature title="服务器探测" detail="A2S 服务器探测与收藏功能待接入，实时人数和延迟将在收到探测结果后显示。" />{/if}
