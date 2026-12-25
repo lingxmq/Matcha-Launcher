@@ -49,7 +49,7 @@
   const items: Item[] = [
     { id: 'home', label: '主页', icon: House },
     { id: 'mods', label: 'Mod', icon: Puzzle },
-    { id: 'workshop', label: '发现', title: '发现 · 创意工坊、B站、GameMaps 与网页', icon: Compass, match: ['workshop', 'bilibili', 'gamemaps', 'browser'] },
+    { id: 'workshop', label: '发现', title: '发现 · 地图社区、创意工坊、B站、GameMaps 与网页', icon: Compass, match: ['community', 'workshop', 'bilibili', 'gamemaps', 'browser'] },
     { id: 'downloads', label: '下载', icon: Download },
     { id: 'plugins', label: 'DLL 模组', icon: Plug },
     { id: 'servers', label: '服务器', icon: Server },

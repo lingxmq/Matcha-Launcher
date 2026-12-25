@@ -1,5 +1,6 @@
 <script lang="ts">
   import { app } from '../stores/app.svelte';
+  import CommunityHub from './CommunityHub.svelte';
   import Workshop from './Workshop.svelte';
   import Bilibili from './Bilibili.svelte';
   import GameMaps from './GameMaps.svelte';
@@ -9,10 +10,11 @@
   const source = $derived(web ? app.browserOrigin : app.route);
 </script>
 
-{#if source === 'workshop' || source === 'bilibili' || source === 'gamemaps'}
+{#if source === 'community' || source === 'workshop' || source === 'bilibili' || source === 'gamemaps'}
   <!-- Keep just the source being browsed, including its detail, filters and scroll position. -->
   <div class="source" class:covered={web} inert={web}>
-    {#if source === 'workshop'}<Workshop />
+    {#if source === 'community'}<CommunityHub />
+    {:else if source === 'workshop'}<Workshop />
     {:else if source === 'bilibili'}<Bilibili />
     {:else}<GameMaps />{/if}
   </div>

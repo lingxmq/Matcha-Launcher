@@ -2,6 +2,7 @@
   // 「发现」页的顶栏：固定的「创意工坊」+ 内置浏览器的网页标签。创意工坊页和浏览器页共用这一条。
   import { onMount, tick } from 'svelte';
   import Compass from '@lucide/svelte/icons/compass';
+  import Sparkles from '@lucide/svelte/icons/sparkles';
   import Tv from '@lucide/svelte/icons/tv';
   import MapIcon from '@lucide/svelte/icons/map';
   import Globe from '@lucide/svelte/icons/globe';
@@ -15,8 +16,8 @@
   let snap = $state(tabs.getSnapshot());
   onMount(() => tabs.subscribe(() => { snap = { ...tabs.getSnapshot() }; }));
 
-  // 固定标签：创意工坊、B站；其余是内置浏览器的网页标签
-  const onWorkshop = $derived(app.route === 'workshop' || app.route === 'bilibili' || app.route === 'gamemaps');
+  // 固定标签：地图社区、创意工坊、B站、GameMaps；其余是内置浏览器的网页标签
+  const onWorkshop = $derived(app.route === 'community' || app.route === 'workshop' || app.route === 'bilibili' || app.route === 'gamemaps');
   // 空白的新标签页只在正看着它时显示，免得一直多挂一个「新标签页」
   const shown = $derived(snap.tabs.filter((t) => t.url !== START_URL || browser.linkDrafts[t.id] || (!onWorkshop && t.id === snap.activeId)));
   const activeKey = $derived(onWorkshop ? app.route : snap.activeId ?? '');
@@ -54,6 +55,9 @@
 </script>
 
 <div class="dtabs" class:flush={onWorkshop} role="tablist" aria-label="发现" bind:this={strip}>
+  <button class="tab pinned" data-key="community" role="tab" aria-selected={app.route === 'community'} class:on={app.route === 'community'} data-sfx="tab" onclick={() => (app.route = 'community')}>
+    <Sparkles size={14} />地图社区
+  </button>
   <button class="tab pinned" data-key="workshop" role="tab" aria-selected={app.route === 'workshop'} class:on={app.route === 'workshop'} data-sfx="tab" onclick={() => (app.route = 'workshop')}>
     <Compass size={14} />创意工坊
   </button>

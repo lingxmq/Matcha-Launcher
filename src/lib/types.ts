@@ -1,6 +1,6 @@
 // 前端视图模型。字段命名即前端向后端（codex）要的数据契约，待架构会对齐后冻结。
 
-export type Route = 'home' | 'mods' | 'workshop' | 'bilibili' | 'gamemaps' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings';
+export type Route = 'home' | 'mods' | 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings';
 
 export type LaunchMode = 'modded' | 'clean' | 'direct' | 'development';
 export interface LaunchConfiguration {

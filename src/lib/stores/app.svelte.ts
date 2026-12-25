@@ -52,9 +52,9 @@ class AppState {
   capabilities = $state<Snapshot['capabilities']>({ plugins: true, mods: false, servers: false, config: false });
   confirmation = $state<{ title: string; message: string; ok?: string; extra?: ConfirmExtra; resolve: (approved: boolean) => void } | null>(null);
   private currentRoute = $state<Route>('home');
-  browserOrigin = $state<Exclude<Route, 'browser'>>('workshop');
-  private lastPinned: 'workshop' | 'bilibili' | 'gamemaps' = 'workshop';
-  discoverRoute: Route = 'workshop';
+  browserOrigin = $state<Exclude<Route, 'browser'>>('community');
+  private lastPinned: 'community' | 'workshop' | 'bilibili' | 'gamemaps' = 'community';
+  discoverRoute: Route = 'community';
   get route(): Route { return this.currentRoute; }
   set route(next: Route) {
     const from = this.currentRoute;
@@ -62,7 +62,7 @@ class AppState {
     if (next === 'browser') {
       if (from !== 'browser') this.browserOrigin = from;
       this.discoverRoute = 'browser';
-    } else if (next === 'workshop' || next === 'bilibili' || next === 'gamemaps') {
+    } else if (next === 'community' || next === 'workshop' || next === 'bilibili' || next === 'gamemaps') {
       this.discoverRoute = this.lastPinned = next;
     }
     this.currentRoute = next;
