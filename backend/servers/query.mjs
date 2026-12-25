@@ -6,7 +6,7 @@ const clean = (value, max = 256) => typeof value === 'string' ? value.replace(/[
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
 
 export function emptyObservation() {
-  return { name: '', map: '', mode: '未知', modeId: '', players: null, maxPlayers: null, bots: null, ping: null, playerList: null,
+  return { name: '', gameDesc: '', map: '', mode: '未知', modeId: '', players: null, maxPlayers: null, bots: null, ping: null, playerList: null,
     tags: [], vac: null, password: null, status: 'unqueried', checkedAt: null, lastSeen: null, error: '', connectAddr: null };
 }
 
@@ -31,7 +31,7 @@ export async function queryServer(entry, options = {}) {
       name: clean(p.name), seconds: Number.isFinite(p.time) ? Math.max(0, p.time) : 0,
       score: Number.isFinite(p.score) ? p.score : 0,
     })) : result.numplayers === 0 ? [] : null;
-    return { ...base, status: 'online', checkedAt, lastSeen: checkedAt, name: clean(result.name), map: clean(result.map, 128),
+    return { ...base, status: 'online', checkedAt, lastSeen: checkedAt, name: clean(result.name), gameDesc: clean(result.raw.game, 80), map: clean(result.map, 128),
       mode: modes[modeId] ?? (modeId ? '自定义' : '未知'), modeId,
       players: count(result.numplayers), maxPlayers: count(result.maxplayers), bots: count(result.raw.numbots),
       playerList,

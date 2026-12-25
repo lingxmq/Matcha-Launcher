@@ -3,6 +3,7 @@
   import { onMount, tick } from 'svelte';
   import Compass from '@lucide/svelte/icons/compass';
   import Sparkles from '@lucide/svelte/icons/sparkles';
+  import Plug from '@lucide/svelte/icons/plug';
   import Tv from '@lucide/svelte/icons/tv';
   import MapIcon from '@lucide/svelte/icons/map';
   import Globe from '@lucide/svelte/icons/globe';
@@ -16,8 +17,8 @@
   let snap = $state(tabs.getSnapshot());
   onMount(() => tabs.subscribe(() => { snap = { ...tabs.getSnapshot() }; }));
 
-  // 固定标签：地图社区、创意工坊、B站、GameMaps；其余是内置浏览器的网页标签
-  const onWorkshop = $derived(app.route === 'community' || app.route === 'workshop' || app.route === 'bilibili' || app.route === 'gamemaps');
+  // 固定标签：地图社区、创意工坊、DLL 模组库、B站、GameMaps；其余是内置浏览器的网页标签
+  const onWorkshop = $derived(app.route === 'community' || app.route === 'workshop' || app.route === 'discover-dll' || app.route === 'bilibili' || app.route === 'gamemaps');
   // 空白的新标签页只在正看着它时显示，免得一直多挂一个「新标签页」
   const shown = $derived(snap.tabs.filter((t) => t.url !== START_URL || browser.linkDrafts[t.id] || (!onWorkshop && t.id === snap.activeId)));
   const activeKey = $derived(onWorkshop ? app.route : snap.activeId ?? '');
@@ -60,6 +61,9 @@
   </button>
   <button class="tab pinned" data-key="workshop" role="tab" aria-selected={app.route === 'workshop'} class:on={app.route === 'workshop'} data-sfx="tab" onclick={() => (app.route = 'workshop')}>
     <Compass size={14} />创意工坊
+  </button>
+  <button class="tab pinned" data-key="discover-dll" role="tab" aria-selected={app.route === 'discover-dll'} class:on={app.route === 'discover-dll'} data-sfx="tab" onclick={() => (app.route = 'discover-dll')}>
+    <Plug size={14} />DLL 模组库
   </button>
   <button class="tab pinned" data-key="bilibili" role="tab" aria-selected={app.route === 'bilibili'} class:on={app.route === 'bilibili'} data-sfx="tab" onclick={() => (app.route = 'bilibili')}>
     <Tv size={14} />B站

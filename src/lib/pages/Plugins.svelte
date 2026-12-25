@@ -32,6 +32,7 @@
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import DllFeatureDetail from '../components/DllFeatureDetail.svelte';
   import NativeLibraryDetail from '../components/NativeLibraryDetail.svelte';
+  import DiscoverTabs from '../components/DiscoverTabs.svelte';
   import RichText from '../components/RichText.svelte';
   import Toggle from '../components/Toggle.svelte';
   import { dllCatalogs, enabledCount, featureCount, pluginSummary, type DllCatalog } from '../plugins/catalog';
@@ -39,6 +40,7 @@
   const RUNTIME: Record<string,string> = { absent:'未部署', installed:'已部署', restored:'已恢复原入口', installing:'安装待恢复', unowned:'目录归属待检查' };
   const SHELF = 6;
 
+  let { mode = 'local' }: { mode?: 'local' | 'discover' } = $props();
   let catalogId = $state<string | null>(null), featureId = $state<string | null>(null), group = $state<string | null>(null);
   let libraryOpen = $state(false), query = $state(''), filter = $state<'all' | 'enabled' | 'available'>('all');
   let env = $state<HTMLDialogElement>(), standard = $state<HTMLDialogElement>(), scroller = $state<HTMLElement>();
@@ -81,12 +83,19 @@
   let addMenu = $state<MenuState>(null);
   function openAdd(e: MouseEvent) {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    addMenu = { x: r.right - 220, y: r.bottom + 6, items: [
-      { label: '本机 DLL / ZIP / 文件夹', icon: FilePlus, hint: '直接导入', run: () => sources?.show('local') },
-      { kind: 'sep' },
-      { label: 'GitHub 仓库', icon: GitBranch, hint: '茶茶整理', run: () => sources?.show('github') },
-      { label: '创意工坊链接', icon: Globe, hint: '茶茶整理', run: () => sources?.show('workshop') },
-    ] };
+    addMenu = { x: r.right - 220, y: r.bottom + 6, items: mode === 'discover'
+      ? [
+          { label: '从 GitHub 仓库获取新版本', icon: GitBranch, hint: '茶茶整理', run: () => sources?.show('github') },
+          { label: '从创意工坊链接接入', icon: Globe, hint: '茶茶整理', run: () => sources?.show('workshop') },
+          { kind: 'sep' },
+          { label: '导入本机发行包', icon: FilePlus, hint: 'DLL / ZIP', run: () => sources?.show('local') },
+        ]
+      : [
+          { label: '本机 DLL / ZIP / 文件夹', icon: FilePlus, hint: '直接导入', run: () => sources?.show('local') },
+          { kind: 'sep' },
+          { label: 'GitHub 仓库', icon: GitBranch, hint: '茶茶整理', run: () => sources?.show('github') },
+          { label: '创意工坊链接', icon: Globe, hint: '茶茶整理', run: () => sources?.show('workshop') },
+        ] };
   }
   async function browseGame() { try { const dir = await pickDirectory('选择 Left 4 Dead 2 根目录'); if (dir) { gamePath = dir; await app.selectGame(dir); } } catch (e) { app.error = errorText(e); } }
 </script>
@@ -95,7 +104,9 @@
   <div class="rows">{#each list as p (p.id)}<DllModuleRow {p} onopen={() => openFeature(c, p.id)}/>{/each}</div>
 {/snippet}
 
-<section class="plugins" aria-label="DLL 模组" bind:this={scroller}>
+<div class="plugins-shell" class:in-discover={mode === 'discover'}>
+  {#if mode === 'discover'}<DiscoverTabs />{/if}
+  <section class="plugins" aria-label={mode === 'discover' ? 'DLL 模组库' : '本机 DLL 模组管理'} bind:this={scroller}>
   {#if libraryOpen || catalog}
     <nav class="crumbs" aria-label="位置">
       <button class="back" onclick={back} aria-label="返回"><ArrowLeft size={15}/></button>
@@ -138,22 +149,35 @@
       <p class="empty">{catalog.id === 'local-library' ? '尚未导入 DLL。' : catalog.platform ? catalog.description : '这个合集还没有功能。'}</p>
     {/each}{/if}
   {:else}
-    <!-- 总览：一行标题 → 一条运行环境 → 筛选 → 按合集分组的卡片 -->
+    <!-- 总览：区分 Mod 页「本机版本与启停管理」与 发现页「新发布与多版本获取库」 -->
     <header class="head">
       <div class="ttl">
-        <h1>DLL 模组</h1>
+        <h1>{mode === 'discover' ? 'DLL 模组库 · 发现与版本发布' : '本机 DLL 模组 · 版本与运行时管理'}</h1>
+        <p class="mode-sub">
+          {mode === 'discover'
+            ? '获取官方推荐组件、社区新发布的 DLL 扩展版本，以及从 GitHub Release / 创意工坊同步更新'
+            : '管理已部署到本机游戏目录的加载器环境、DLL 启停状态与本地版本回滚'}
+        </p>
       </div>
       <div class="acts">
         <button class="icon-btn" aria-label="刷新" title="刷新" disabled={app.refreshing || !!app.busy} onclick={() => app.refresh()}><RefreshCw size={15}/></button>
-        <button class="btn ghost" disabled={!!app.busy} title="按各模组声明的来源查一遍新版本，只查不下载" onclick={() => app.checkDllUpdates()}>检查更新</button>
-        <button class="btn ghost" onclick={() => standard?.showModal()}><BookOpen size={14}/>开发规范</button>
-        <button class="btn primary add" aria-haspopup="menu" aria-expanded={!!addMenu} onclick={openAdd}><Plus size={14}/>添加<ChevronDown size={13}/></button>
+        <button class="btn ghost" disabled={!!app.busy} title="按各模组声明的来源查一遍新版本，只查不下载" onclick={() => app.checkDllUpdates()}>检查新版</button>
+        {#if mode === 'discover'}
+          <button class="btn ghost" onclick={() => (app.route = 'plugins')}>本机启停管理<ArrowRight size={13}/></button>
+        {:else}
+          <button class="btn ghost" onclick={() => standard?.showModal()}><BookOpen size={14}/>开发规范</button>
+        {/if}
+        <button class="btn primary add" aria-haspopup="menu" aria-expanded={!!addMenu} onclick={openAdd}><Plus size={14}/>{mode === 'discover' ? '接入来源' : '导入本地'}<ChevronDown size={13}/></button>
       </div>
     </header>
 
-    <DllEnvStrip onmanage={() => env?.showModal()} onl4n={() => { libraryOpen = true; void top(); }}/>
-    <DllOffers/>
-    <DllUpdates onopen={openPlugin}/>
+    {#if mode === 'local'}
+      <DllEnvStrip onmanage={() => env?.showModal()} onl4n={() => { libraryOpen = true; void top(); }}/>
+      <DllUpdates onopen={openPlugin}/>
+    {:else}
+      <DllOffers/>
+      <DllUpdates onopen={openPlugin}/>
+    {/if}
 
     <div class="toolbar">
       <div class="seg" role="tablist" aria-label="筛选">
@@ -188,9 +212,10 @@
       <p class="empty">{#if q || filter !== 'all'}没有匹配的功能。<button class="link" onclick={() => { query = ''; filter = 'all'; }}>清除筛选</button>{:else}还没有 DLL 功能，点右上角「添加」导入。{/if}</p>
     {/each}
 
-    {#if !q && filter === 'all'}<DllLoadList/>{/if}
+    {#if !q && filter === 'all' && mode === 'local'}<DllLoadList/>{/if}
   {/if}
-</section>
+  </section>
+</div>
 
 <DllSourceDialog bind:this={sources}/>
 {#if addMenu}<Menu items={addMenu.items} x={addMenu.x} y={addMenu.y} onclose={() => addMenu = null}/>{/if}
@@ -263,7 +288,9 @@
 </dialog>
 
 <style>
-  .plugins { position: absolute; inset: 0; overflow-y: auto; padding: 22px 28px 64px; container: dll / inline-size; }
+  .plugins-shell { position: relative; height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .plugins { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 20px 28px 64px; container: dll / inline-size; }
+  .mode-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--fg-3); }
   .eyebrow { display: flex; align-items: center; gap: 8px; font: 11px var(--font-mono); letter-spacing: .12em; color: var(--fg-3); }
   h1 { margin: 12px 0 0; font-size: 34px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 20px; }

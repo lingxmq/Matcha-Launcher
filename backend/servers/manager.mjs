@@ -6,6 +6,7 @@ import { parsePort, parseServerAddress, serverError } from './address.mjs';
 import { emptyObservation, queryServer } from './query.mjs';
 import { launchSpec } from '../launch.mjs';
 import { FriendServers } from './friends.mjs';
+import { ServerDiscovery } from './discover.mjs';
 import { planServerChange } from './organize.mjs';
 
 function serverLayout(value) {
@@ -31,6 +32,7 @@ export class ServerManager {
     this.file = path.join(dataDir, 'servers.json');
     this.probe = query;
     this.friends = new FriendServers(row => this.slot(() => this.probe(row)), readFriends);
+    this.discovery = new ServerDiscovery(async () => { await this.ready; return this.entries; });
     this.entries = [];
     this.layout = { groups: [], loose: [] };
     this.cache = new Map();
@@ -108,6 +110,20 @@ export class ServerManager {
         return entries.map(e => e.addr === addr ? { ...e, favorite:true } : e);
       if (entries.length >= 100) throw serverError('server_limit','最多保存 100 个服务器，请先移除闲置条目。');
       return [...entries, {id:randomUUID(), addr,gamePort,label:'',favorite:true}];
+    });
+  }
+  favoriteDiscovered({ address, connectAddr, label = '' }) {
+    const { addr } = parseServerAddress(address);
+    const connPort = connectAddr ? parseServerAddress(connectAddr).port : null;
+    const qPort = parseServerAddress(address).port;
+    const gamePort = connPort && connPort !== qPort ? connPort : null;
+    return this.mutate(entries => {
+      const existing = entries.find(e => e.addr === addr);
+      if (existing) {
+        return entries.map(e => e.addr === addr ? { ...e, favorite: !e.favorite } : e);
+      }
+      if (entries.length >= 100) throw serverError('server_limit', '最多保存 100 个收藏服务器，请先在「我的合集」移除闲置条目。');
+      return [...entries, { id: randomUUID(), addr, gamePort, label: typeof label === 'string' ? label.trim().slice(0, 80) : '', favorite: true }];
     });
   }
   favorite(id, favorite) {
@@ -194,8 +210,16 @@ export class ServerManager {
   }
   async connectTarget(id, mode = 'development', settings) {
     const spec = launchSpec(mode, undefined, settings);
-    const server = typeof id === 'string' && id.startsWith('friend:') ? await this.friends.forJoin(id)
-      : (await this.query([id])).find(e => e.id === id);
+    let server;
+    if (typeof id === 'string' && id.startsWith('friend:')) {
+      server = await this.friends.forJoin(id);
+    } else if (typeof id === 'string' && id.startsWith('live:')) {
+      const { addr } = parseServerAddress(id.slice(5));
+      const observed = await this.slot(() => this.probe({ addr }));
+      server = { ...observed, addr, connectAddr: observed.connectAddr ?? addr };
+    } else {
+      server = (await this.query([id])).find(e => e.id === id);
+    }
     if (!server) throw serverError('server_missing', '服务器已从列表移除。');
     if (server.status !== 'online') throw serverError('server_unavailable', server.error || '请先刷新服务器状态。');
     if (server.vac && spec.vacMode === 'insecure') throw serverError('server_vac_secure', '当前启动参数包含 -insecure，进不了带 VAC 的服务器。请从自定义启动项去掉 -insecure 或改用「纯净对抗」，也可以复制连接命令到已运行的游戏。');

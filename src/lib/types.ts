@@ -1,6 +1,6 @@
 // 前端视图模型。字段命名即前端向后端（codex）要的数据契约，待架构会对齐后冻结。
 
-export type Route = 'home' | 'mods' | 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings' | 'account';
+export type Route = 'home' | 'mods' | 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'discover-dll' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings' | 'account';
 
 export type LaunchMode = 'modded' | 'clean' | 'direct' | 'development';
 export interface LaunchConfiguration {
@@ -344,8 +344,34 @@ export interface Server {
   gamePort: number | null;
   bots: number | null;
   modeId: string;
+  /** 游戏内服务器浏览器的「游戏」列描述（A2S_INFO game 字段，如 电信服 / L4D3 / 音理の快乐小屋） */
+  gameDesc?: string;
+  /** Steam 历史记录上次游玩 Unix 秒级时间戳 */
+  lastPlayed?: number;
   /** A2S_PLAYER 名单（含协议返回的 Bot）；null = 暂无可用名单，空数组 = 空服 */
   playerList?: ServerPlayer[] | null;
+}
+
+export type ServerBrowserTab = 'internet' | 'custom' | 'favorites' | 'history' | 'friends' | 'collections';
+
+export interface DiscoveredServer {
+  addr: string;
+  connectAddr: string;
+  name: string;
+  gameDesc: string;
+  map: string;
+  mode: ServerMode;
+  modeId: string;
+  players: number;
+  maxPlayers: number;
+  bots: number;
+  ping: number | null;
+  tags: string[];
+  vac: boolean;
+  password: boolean;
+  responded: boolean;
+  lastPlayed?: number;
+  steamFavorite?: boolean;
 }
 
 export interface ServerPlayer {

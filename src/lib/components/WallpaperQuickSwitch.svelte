@@ -117,7 +117,7 @@
             type="button"
             class="wp-card"
             class:on
-            style:--stagger="{idx * 25}ms"
+            style:--stagger="{80 + idx * 55}ms"
             disabled={!!theme.applying || theme.busy}
             onclick={() => pickPreset(p.id)}
           >
@@ -207,7 +207,7 @@
       0 24px 56px -12px rgb(0 0 0 / 0.65);
     overflow: hidden;
     transform-origin: top right;
-    animation: wp-curtain 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: wp-curtain 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
   .wp-pop::before {
     content: '';
@@ -227,9 +227,9 @@
   @keyframes wp-curtain {
     from {
       opacity: 0;
-      filter: blur(6px);
-      transform: translateY(-6px) scale(0.96);
-      clip-path: inset(0 0 22% 0 round 20px);
+      filter: blur(10px);
+      transform: translateY(-8px) scale(0.97);
+      clip-path: inset(0 0 100% 0 round 20px);
     }
     to {
       opacity: 1;
@@ -282,7 +282,7 @@
     flex-direction: column;
     gap: 4px;
     text-align: left;
-    animation: wp-stagger 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: wp-stagger 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
     animation-delay: var(--stagger, 0ms);
   }
   @keyframes wp-stagger {

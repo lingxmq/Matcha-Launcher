@@ -1,9 +1,22 @@
 import { call } from './bridge';
-import type { Server, LaunchMode, ServerLayout } from '../types';
+import type { DiscoveredServer, Server, LaunchMode, ServerLayout } from '../types';
 
 export interface FriendServer extends Server { friends:string[]; avatars?: (string | null)[] }
 
+export interface ServerDiscoverySnapshot {
+  internet: DiscoveredServer[];
+  custom: DiscoveredServer[];
+  favorites: DiscoveredServer[];
+  history: DiscoveredServer[];
+  scannedCount: number;
+  onlineCount: number;
+  refreshedAt: string;
+}
+
 export const serverApi = {
+  discover: (force = false) => call<ServerDiscoverySnapshot>('discover-servers', { force }),
+  favoriteDiscovered: (address: string, connectAddr?: string, label = '') =>
+    call<Server[]>('favorite-discovered-server', { address, connectAddr, label }),
   friends: () => call<FriendServer[]>('friend-servers'),
   friendInfo: (id:string) => call<FriendServer>('friend-server-info', {id}),
   favoriteFriend: (id:string) => call<Server[]>('favorite-friend-server', {id}),

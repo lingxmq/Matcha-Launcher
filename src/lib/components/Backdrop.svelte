@@ -81,7 +81,7 @@
   {:else if !home && theme.look === 'wallpaper' && (theme.wallpaper || ambient)}
     <div
       class="wp glass-scene"
-      style="background-image:url({theme.wallpaper || ambient});filter:blur({Math.round(2 + theme.veil * 10)}px) saturate(1.12);"
+      style="background-image:url({theme.wallpaper || ambient});filter:blur({Math.round(1 + theme.veil * 7)}px) saturate(1.16);"
     ></div>
   {:else}
     <div class="wp sky"></div>
@@ -96,7 +96,6 @@
   .backdrop { position: fixed; inset: 0; z-index: 0; overflow: hidden; background: var(--md-surface); pointer-events: none; }
   .backdrop.photo { background: #151a18; }
   .wp { position: absolute; inset: 0; background-size: cover; background-position: center 12%; }
-  .soft { inset: -4%; }
   .glass-scene {
     inset: -3%;
     transition: filter 320ms cubic-bezier(0.16, 1, 0.3, 1), background-image 360ms ease;
@@ -117,8 +116,8 @@
       linear-gradient(160deg, var(--md-surface-container-high), var(--md-surface));
   }
 
-  /* 底色只作用于氛围底和默认渐变。 */
-  .veil { position: absolute; inset: 0; background: color-mix(in srgb, var(--md-surface) calc(var(--veil) * 100%), transparent); transition: background 480ms var(--ease-out); }
+  /* 底色只作用于氛围底和默认渐变；调低叠色浓度以免遮死底层治愈壁纸。 */
+  .veil { position: absolute; inset: 0; background: color-mix(in srgb, var(--md-surface) calc(var(--veil) * 68%), transparent); transition: background 480ms var(--ease-out); }
   .home .veil { background: transparent; }
   :global([data-theme='dark']) .home .veil { background: rgb(0 0 0 / 0.18); }
 

@@ -8,6 +8,8 @@ export function serverCommands(manager, changed) {
   return new Map([
     ['server-state', () => manager.snapshot()],
     ['list-servers', () => manager.list()],
+    ['discover-servers', p => manager.discovery.discover({ force: !!p?.force })],
+    ['favorite-discovered-server', notify(p => manager.favoriteDiscovered(p))],
     ['friend-servers', () => manager.friends.list()],
     ['friend-server-info', p => manager.friends.detail(p.id)],
     ['add-server', notify(params => manager.add(params))],

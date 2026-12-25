@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { app } from './lib/stores/app.svelte';
+  import Puzzle from '@lucide/svelte/icons/puzzle';
+  import Plug from '@lucide/svelte/icons/plug';
+  import Compass from '@lucide/svelte/icons/compass';
+  import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
   import TitleBar from './lib/components/TitleBar.svelte';
   import Toasts from './lib/components/Toasts.svelte';
   import Home from './lib/pages/Home.svelte';
@@ -137,12 +141,59 @@
     <main class:home={app.route === 'home' && app.ready} class:glass-wp={theme.look === 'wallpaper' && !!theme.wallpaper}>
       {#if app.ready}
         {#if app.route === 'home'}<Home />
-        {:else if app.route === 'mods'}
-          {#if app.capabilities.mods}<Mods />{:else}<PendingFeature title="VPK 管理" detail="VPK 扫描、覆盖路径分析和方案应用正在接入。当前可先管理 Matcha DLL 模组。" />{/if}
+        {:else if app.route === 'mods' || app.route === 'plugins'}
+          <div class="mod-hub-shell">
+            <div class="mod-subbar" role="tablist" aria-label="Mod 类型切换">
+              <div class="mod-segs">
+                <button
+                  role="tab"
+                  aria-selected={app.route === 'mods'}
+                  class="mod-seg"
+                  class:on={app.route === 'mods'}
+                  data-sfx="tab"
+                  onclick={() => (app.route = 'mods')}
+                >
+                  <Puzzle size={14} strokeWidth={1.85} />
+                  <span>VPK 模组</span>
+                  <small class="mono">{app.mods.length}</small>
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={app.route === 'plugins'}
+                  class="mod-seg"
+                  class:on={app.route === 'plugins'}
+                  data-sfx="tab"
+                  onclick={() => (app.route = 'plugins')}
+                >
+                  <Plug size={14} strokeWidth={1.85} />
+                  <span>DLL 模组 · 本机管理</span>
+                  {#if app.dllUpdates.length}
+                    <i class="upd-pill mono">{app.dllUpdates.length} 更新</i>
+                  {/if}
+                </button>
+              </div>
+              <button
+                class="discover-dll-jump"
+                data-sfx="tab"
+                title="前往发现页浏览新发布与推荐的 DLL 模组版本库"
+                onclick={() => (app.route = 'discover-dll')}
+              >
+                <Compass size={13} />
+                <span>获取新发布 DLL 模组</span>
+                <ArrowUpRight size={13} />
+              </button>
+            </div>
+            <div class="mod-stage">
+              {#if app.route === 'mods'}
+                {#if app.capabilities.mods}<Mods />{:else}<PendingFeature title="VPK 管理" detail="VPK 扫描、覆盖路径分析和方案应用正在接入。当前可先管理 Matcha DLL 模组。" />{/if}
+              {:else}
+                <Plugins mode="local" />
+              {/if}
+            </div>
+          </div>
         {:else if app.route === 'downloads'}<Downloads />
         {:else if app.route === 'settings'}<Settings />
         {:else if app.route === 'account'}<Account />
-        {:else if app.route === 'plugins'}<Plugins />
         {:else if app.route === 'servers'}
           {#if app.capabilities.servers}<Servers />{:else}<PendingFeature title="服务器探测" detail="A2S 服务器探测与收藏功能待接入，实时人数和延迟将在收到探测结果后显示。" />{/if}
         {/if}
@@ -175,13 +226,101 @@
   }
   /* 主页：内容区透明，直接压在清晰壁纸上 */
   main.home { background: transparent; border-color: transparent; }
-  /* 随壁纸液态通透模式：非主页内容岛采用 VisionOS 透景玻璃，不再黑乎乎一整块遮死壁纸 */
+  /* 随壁纸液态通透模式：主舞台大幅降低遮罩死黑感，透出底层日系治愈壁纸 */
   main.glass-wp:not(.home) {
-    background: color-mix(in srgb, var(--md-surface) calc(var(--veil) * 68%), transparent);
-    border-color: rgb(255 255 255 / 0.1);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+    background: color-mix(in srgb, var(--md-surface) calc(var(--veil) * 38%), transparent);
+    border-color: rgb(255 255 255 / 0.12);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
   }
   .connection-error { padding: 8px 16px; color: var(--md-on-error-container); background: var(--md-error-container); border-radius: var(--r); font-size: 13px; overflow-wrap: anywhere; }
   .connection-error button { margin-left: 12px; }
   .loading { padding: 48px 36px; color: var(--fg-2); }
+
+  /* Mod 顶部分栏条：统一承载 VPK 模组与本机 DLL 模组版本管理 */
+  .mod-hub-shell {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .mod-subbar {
+    height: 42px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 16px;
+    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+    background: color-mix(in srgb, var(--md-surface) 38%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .mod-segs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 12px;
+    background: rgb(0 0 0 / 0.18);
+    border: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .mod-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--fg-2);
+    transition: background 160ms, color 160ms;
+  }
+  .mod-seg:hover {
+    color: var(--fg);
+    background: rgb(255 255 255 / 0.06);
+  }
+  .mod-seg.on {
+    color: #ecfdf5;
+    background: color-mix(in srgb, #10b981 26%, rgb(15 32 25 / 0.78));
+    box-shadow: inset 0 0 0 1px rgb(52 211 153 / 0.38);
+  }
+  .mod-seg small {
+    font-size: 11px;
+    opacity: 0.72;
+  }
+  .upd-pill {
+    height: 17px;
+    padding: 0 6px;
+    border-radius: 99px;
+    font-size: 10px;
+    font-style: normal;
+    line-height: 17px;
+    background: #10b981;
+    color: #022c22;
+    font-weight: 700;
+  }
+  .discover-dll-jump {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 27px;
+    padding: 0 11px;
+    border-radius: 99px;
+    font-size: 12px;
+    color: #a7f3d0;
+    background: rgb(16 185 129 / 0.12);
+    border: 1px solid rgb(52 211 153 / 0.26);
+    transition: background 160ms, border-color 160ms;
+  }
+  .discover-dll-jump:hover {
+    background: rgb(16 185 129 / 0.22);
+    border-color: rgb(52 211 153 / 0.45);
+    color: #ecfdf5;
+  }
+  .mod-stage {
+    flex: 1;
+    position: relative;
+    min-height: 0;
+  }
 </style>

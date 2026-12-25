@@ -149,10 +149,10 @@ export const AVATAR_PRESETS: AvatarPreset[] = [
   { id: 'avatar:mint_gamer', name: '薄荷耳机娘', role: '星眸无线耳机', bg1: '#193b42', bg2: '#0d1f24', accent: '#5eead4', imgSrc: '/avatars/mint-gamer.webp', svgKind: 'matcha_img' },
   { id: 'avatar:cream_neko', name: '茶铃奶油猫', role: '治愈绒毛萌宠', bg1: '#3d2b24', bg2: '#1d1410', accent: '#fdba74', imgSrc: '/avatars/cream-neko.webp', svgKind: 'matcha_img' },
   { id: 'avatar:cozy_shiba', name: '暖阳柴犬', role: '耳机开黑小柴', bg1: '#42301d', bg2: '#1f160d', accent: '#fcd34d', imgSrc: '/avatars/cozy-shiba.webp', svgKind: 'matcha_img' },
-  { id: 'avatar:night_hoodie', name: '微光少年', role: '高赞极简二次元', bg1: '#1e2c3d', bg2: '#0f1722', accent: '#93c5fd', imgSrc: '/avatars/night-hoodie.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:night_hoodie', name: '微光少年', role: '雨夜连帽少年', bg1: '#1e2c3d', bg2: '#0f1722', accent: '#93c5fd', imgSrc: '/avatars/night-hoodie.webp', svgKind: 'matcha_img' },
   { id: 'avatar:mochi_spirit', name: '森系茶团子', role: '新芽微光精灵', bg1: '#1d3f2a', bg2: '#0e2015', accent: '#86efac', imgSrc: '/avatars/mochi-spirit.webp', svgKind: 'matcha_img' },
   { id: 'avatar:matcha', name: '官方看板娘', role: 'Matcha 原版图标', bg1: '#243f35', bg2: '#13221c', accent: '#86efac', imgSrc: '/matcha.png', svgKind: 'matcha_img' },
-  { id: 'avatar:beam', name: 'Beam 几何', role: 'GitHub 6.6k⭐ 风格', bg1: '#234a3c', bg2: '#122620', accent: '#6ee7b7', svgKind: 'beam' },
+  { id: 'avatar:beam', name: '微光几何', role: '极简柔和笑脸', bg1: '#234a3c', bg2: '#122620', accent: '#6ee7b7', svgKind: 'beam' },
 ];
 
 export const LEGACY_PRESET_MAP: Record<string, string> = {

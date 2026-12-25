@@ -53,19 +53,31 @@ class AppState {
   confirmation = $state<{ title: string; message: string; ok?: string; extra?: ConfirmExtra; resolve: (approved: boolean) => void } | null>(null);
   private currentRoute = $state<Route>('home');
   browserOrigin = $state<Exclude<Route, 'browser'>>('community');
-  private lastPinned: 'community' | 'workshop' | 'bilibili' | 'gamemaps' = 'community';
+  private lastPinned: 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'discover-dll' = 'community';
   discoverRoute: Route = 'community';
+  downloadsOpen = $state(false);
+  modSubTab = $state<'vpk' | 'dll'>('vpk');
   get route(): Route { return this.currentRoute; }
   set route(next: Route) {
+    if (next === 'downloads') {
+      this.downloadsOpen = true;
+      return;
+    }
     const from = this.currentRoute;
+    if (next === 'mods') this.modSubTab = 'vpk';
+    else if (next === 'plugins') this.modSubTab = 'dll';
     if (next === from) return;
     if (next === 'browser') {
       if (from !== 'browser') this.browserOrigin = from;
       this.discoverRoute = 'browser';
-    } else if (next === 'community' || next === 'workshop' || next === 'bilibili' || next === 'gamemaps') {
+    } else if (next === 'community' || next === 'workshop' || next === 'bilibili' || next === 'gamemaps' || next === 'discover-dll') {
       this.discoverRoute = this.lastPinned = next;
     }
     this.currentRoute = next;
+  }
+  openDownloadsHistoryPage() {
+    this.downloadsOpen = false;
+    this.currentRoute = 'downloads';
   }
   closeLastWebTab() {
     // A subsequent click on 发现 should open a real source, not the leftover blank tab.

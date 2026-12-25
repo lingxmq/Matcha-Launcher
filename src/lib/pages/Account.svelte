@@ -18,6 +18,8 @@
   import Eye from '@lucide/svelte/icons/eye';
   import ThumbsUp from '@lucide/svelte/icons/thumbs-up';
   import UserRound from '@lucide/svelte/icons/user-round';
+  import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+  import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Toggle from '../components/Toggle.svelte';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
   import RichCommentText from '../components/RichCommentText.svelte';
@@ -51,14 +53,16 @@
   let password = $state('');
   let nickname = $state('');
   let code = $state('');
-  let registerAvatar = $state('avatar:default');
+  let registerAvatar = $state('avatar:matcha_girl');
   let devCodeHint = $state('');
   let cooldown = $state(0);
   let busy = $state(false);
   let cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
-  /* ---------- Logged-in Profile State (Xiaoheihe "我的" layout) ---------- */
+  /* ---------- Logged-in Profile State (LobeChat × VisionOS Liquid Glass + Floating Popover) ---------- */
   let contentTab = $state<'favorites' | 'collections' | 'comments'>('favorites');
+  let privacyPopoverOpen = $state(false);
+  let privacyAnchorEl = $state<HTMLDivElement>();
   let avatarModalOpen = $state(false);
   let bindEmailModalOpen = $state(false);
   let editingProfile = $state(false);
@@ -85,7 +89,7 @@
         : u.nickname;
     return {
       displayName,
-      avatar: u.avatar || 'avatar:default',
+      avatar: u.avatar || 'avatar:matcha_girl',
       trustLevel: u.trust_level,
       steamVerified: u.steam_bound && u.show_steam_verified,
       playtime: u.steam_bound && u.show_l4d2_playtime && u.l4d2_playtime_minutes > 0 ? playtimeHours : null,
@@ -263,7 +267,6 @@
       app.toast('请选择 JPG、PNG 或 WebP 图片');
       return;
     }
-    // Crop & compress cleanly to 128x128 WebP data URL (< 12 KB) in canvas
     const bitmapUrl = URL.createObjectURL(file);
     try {
       const img = new Image();
@@ -338,6 +341,25 @@
     }
   }
 
+  function handleWindowClick(e: MouseEvent) {
+    if (privacyPopoverOpen && privacyAnchorEl && !privacyAnchorEl.contains(e.target as Node)) {
+      privacyPopoverOpen = false;
+    }
+  }
+
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (privacyPopoverOpen) {
+        e.stopPropagation();
+        privacyPopoverOpen = false;
+      } else if (avatarModalOpen) {
+        avatarModalOpen = false;
+      } else if (bindEmailModalOpen) {
+        bindEmailModalOpen = false;
+      }
+    }
+  }
+
   onMount(() => {
     void loadSteamProfile();
     void initCommunityAccount();
@@ -351,482 +373,504 @@
   });
 </script>
 
-<div class="acc-scroll">
-  {#if !u}
-    <!-- ==================== 未登录：小黑盒风格「本机 Steam 快捷通道 + 邮箱验证码注册/登录」双栏卡片 ==================== -->
-    <div class="auth-grid">
-      <section class="steam-hero-card">
-        <span class="pill-kicker"><Sparkles size={13} />Matcha 地图社区通行证</span>
-        <h1>一个账号，同步你的开黑图单、排雷口碑与创作者主页</h1>
-        <p class="sub-desc">
-          支持<strong>零手机号纯邮箱验证码注册</strong>，或直接一键读取启动器检测到的<strong>本机已登录 Steam 账号与真实头像</strong>快捷进入，所有对外展示信息均可独立开关隐藏。
-        </p>
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
-        <div class="local-steam-box">
-          <div class="ls-head">
-            {#if steam.profile?.avatar}
-              <CommunityAvatar avatar={steam.profile.avatar} name={steam.profile.personaName} size={52} online={steam.profile.online !== false} />
-            {:else}
-              <CommunityAvatar avatar="avatar:default" name={steam.profile?.personaName ?? 'Steam'} size={52} online />
-            {/if}
-            <div class="ls-meta">
-              <div class="ls-title">
-                {#if steam.profile}
-                  检测到本机 Steam：{steam.profile.personaName}
-                {:else}
-                  本机 Steam 快捷通道
-                {/if}
-              </div>
-              <div class="ls-sub">
-                {steam.profile ? '自动同步本机缓存头像 · 默认仅展示自定义昵称保护隐私' : '免填密码一键创建 Lv.1 认证玩家档案'}
+<div class="acc-scroll">
+  <div class="acc-stage">
+    {#if !u}
+      <!-- ==================== 未登录：液态玻璃双栏卡片 + 顶部呼吸流光条 ==================== -->
+      <div class="auth-grid">
+        <section class="glass-island steam-hero-card">
+          <i class="beam-track" aria-hidden="true"></i>
+          <span class="pill-kicker"><Sparkles size={13} />Matcha 地图社区通行证</span>
+          <h1>一个账号，同步你的开黑图单、排雷口碑与创作者主页</h1>
+          <p class="sub-desc">
+            支持<strong>零手机号纯邮箱验证码注册</strong>，或直接一键读取启动器检测到的<strong>本机已登录 Steam 账号与真实头像</strong>快捷进入，所有对外展示信息均可独立开关隐藏。
+          </p>
+
+          <div class="local-steam-box">
+            <div class="ls-head">
+              {#if steam.profile?.avatar}
+                <CommunityAvatar avatar={steam.profile.avatar} name={steam.profile.personaName} size={52} online={steam.profile.online !== false} />
+              {:else}
+                <CommunityAvatar avatar="avatar:matcha_girl" name={steam.profile?.personaName ?? 'Steam'} size={52} online />
+              {/if}
+              <div class="ls-meta">
+                <div class="ls-title">
+                  {#if steam.profile}
+                    检测到本机 Steam：{steam.profile.personaName}
+                  {:else}
+                    本机 Steam 快捷通道
+                  {/if}
+                </div>
+                <div class="ls-sub">
+                  {steam.profile ? '自动同步本机缓存头像 · 默认仅展示自定义昵称保护隐私' : '免填密码一键创建 Lv.1 认证玩家档案'}
+                </div>
               </div>
             </div>
+            <button type="button" class="btn primary full-btn" disabled={busy} onclick={handleDesktopSteamSync}>
+              <Gamepad2 size={16} />
+              {steam.profile ? `使用「${steam.profile.personaName}」一键快捷进入` : '一键关联本机 Steam 快捷登录'}
+            </button>
           </div>
-          <button type="button" class="btn primary full-btn" disabled={busy} onclick={handleDesktopSteamSync}>
-            <Gamepad2 size={16} />
-            {steam.profile ? `使用「${steam.profile.personaName}」一键快捷进入` : '一键关联本机 Steam 快捷登录'}
+
+          <div class="perks-row">
+            <div><ShieldCheck size={14} /><span>零手机号隐私保护</span></div>
+            <div><Star size={14} /><span>多端同步收藏与8位图单码</span></div>
+            <div><MessageSquare size={14} /><span>真实玩家防刷榜排雷权重</span></div>
+          </div>
+        </section>
+
+        <section class="glass-island email-auth-card">
+          <i class="beam-track" aria-hidden="true"></i>
+          <div class="auth-tabs" role="tablist">
+            <button type="button" class:on={authTab === 'register'} onclick={() => (authTab = 'register')}>邮箱注册</button>
+            <button type="button" class:on={authTab === 'login'} onclick={() => (authTab = 'login')}>密码登录</button>
+            <button type="button" class:on={authTab === 'reset'} onclick={() => (authTab = 'reset')}>找回密码</button>
+          </div>
+
+          {#if authTab === 'register'}
+            <form class="auth-form" onsubmit={handleRegister}>
+              <label class="field">
+                <span>邮箱地址</span>
+                <div class="input-icon">
+                  <Mail size={15} />
+                  <input type="email" bind:value={email} required placeholder="请输入常用邮箱（无需手机号）" />
+                </div>
+              </label>
+
+              <label class="field">
+                <span>邮箱验证码</span>
+                <div class="code-row">
+                  <input bind:value={code} required maxlength="6" class="mono" placeholder="输入 6 位验证码" />
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={busy || cooldown > 0}
+                    onclick={() => handleSendCode(email, 'register')}
+                  >
+                    {cooldown > 0 ? `${cooldown}s 后重发` : '获取验证码'}
+                  </button>
+                </div>
+                {#if devCodeHint}
+                  <div class="dev-code-banner">
+                    <span>本地联调验证码：<b class="mono">{devCodeHint}</b></span>
+                    <button type="button" class="link-btn" onclick={() => (code = devCodeHint)}>一键填入</button>
+                  </div>
+                {/if}
+              </label>
+
+              <label class="field">
+                <span>设置密码</span>
+                <div class="input-icon">
+                  <Lock size={15} />
+                  <input type="password" bind:value={password} required minlength="8" maxlength="64" placeholder="设置 8 位以上登录密码" />
+                </div>
+              </label>
+
+              <label class="field">
+                <span>昵称 <i class="opt-tag">选填</i></span>
+                <div class="input-icon">
+                  <UserRound size={15} />
+                  <input bind:value={nickname} maxlength="32" placeholder="留空自动生成默认昵称，注册后可随时修改" />
+                </div>
+              </label>
+
+              <button type="submit" class="btn primary submit-btn" disabled={busy}>
+                {busy ? '正在创建账号…' : '立即注册'}
+              </button>
+            </form>
+          {:else if authTab === 'login'}
+            <form class="auth-form" onsubmit={handleLogin}>
+              <label class="field">
+                <span>注册邮箱</span>
+                <div class="input-icon">
+                  <Mail size={15} />
+                  <input type="email" bind:value={email} required placeholder="输入已注册的邮箱地址" />
+                </div>
+              </label>
+
+              <label class="field">
+                <span>登录密码</span>
+                <div class="input-icon">
+                  <Lock size={15} />
+                  <input type="password" bind:value={password} required placeholder="输入登录密码" />
+                </div>
+              </label>
+
+              <button type="submit" class="btn primary submit-btn" disabled={busy}>
+                {busy ? '正在登录…' : '登录社区账号'}
+              </button>
+              <p class="muted" style="text-align:center;font-size:12px;margin:4px 0 0;">
+                还没有账号？<button type="button" class="link-btn" onclick={() => (authTab = 'register')}>去用邮箱免费注册</button>
+              </p>
+            </form>
+          {:else}
+            <form class="auth-form" onsubmit={handleResetPassword}>
+              <label class="field">
+                <span>已绑定邮箱</span>
+                <input type="email" bind:value={email} required placeholder="输入账号绑定的邮箱" />
+              </label>
+              <label class="field">
+                <span>邮箱验证码</span>
+                <div class="code-row">
+                  <input bind:value={code} required maxlength="6" class="mono" placeholder="6 位验证码" />
+                  <button type="button" class="btn" disabled={busy || cooldown > 0} onclick={() => handleSendCode(email, 'reset_password')}>
+                    {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                  </button>
+                </div>
+                {#if devCodeHint}
+                  <div class="dev-code-banner">
+                    <span>本地联调验证码：<b class="mono">{devCodeHint}</b></span>
+                    <button type="button" class="link-btn" onclick={() => (code = devCodeHint)}>一键填入</button>
+                  </div>
+                {/if}
+              </label>
+              <label class="field">
+                <span>设置新密码</span>
+                <input type="password" bind:value={password} required minlength="8" placeholder="输入至少 8 位新密码" />
+              </label>
+              <button type="submit" class="btn primary submit-btn" disabled={busy}>重置密码</button>
+            </form>
+          {/if}
+        </section>
+      </div>
+    {:else}
+      <!-- ==================== 已登录：VisionOS 轻盈液态玻璃工作台 + 悬浮折叠抽屉（告别等宽方框堆叠挤压） ==================== -->
+      <section class="glass-island xhh-hero-card">
+        <i class="beam-track" aria-hidden="true"></i>
+
+        <div class="xhh-top-row">
+          <button type="button" class="av-pick-trigger" onclick={() => (avatarModalOpen = true)} title="更换头像（支持同系治愈头像、同步 Steam 或本地裁剪）">
+            <CommunityAvatar avatar={u.avatar} name={u.nickname} size={78} online />
+            <span class="cam-badge"><Camera size={13} /></span>
+          </button>
+
+          <div class="xhh-identity">
+            {#if editingProfile}
+              <div class="inline-edit-box">
+                <input bind:value={editNickname} maxlength="32" placeholder="自定义昵称" />
+                <input bind:value={editBio} maxlength="120" placeholder="写一句你的求生开黑签名…" />
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn sm primary" onclick={saveProfileEdits}><Check size={13} />保存</button>
+                  <button type="button" class="btn sm ghost" onclick={() => (editingProfile = false)}>取消</button>
+                </div>
+              </div>
+            {:else}
+              <div class="name-line">
+                <h1>{u.nickname}</h1>
+                <span class="emerald-status-pill mono">
+                  <i class="breathe-dot"></i>Lv.{u.trust_level} {u.trust_level >= 1 ? '认证玩家' : '在线就绪'}
+                </span>
+                {#if u.is_verified_creator}<span class="emerald-status-pill bright">认证作者</span>{/if}
+                <button type="button" class="icon-edit" onclick={startEditProfile} title="修改昵称与个性签名">
+                  <Pencil size={12} />编辑资料
+                </button>
+              </div>
+              <p class="bio-line">{u.bio || '热爱求生之路 2 三方战役开黑与地图排雷。'}</p>
+              <div class="uid-line mono">
+                <span>UID {u.user_id}</span>
+                <span>·</span>
+                {#if u.email_verified && u.email}
+                  <span class="status-inline ok"><i class="dot-ok"></i>双端邮箱已就绪 ({u.email})</span>
+                {:else}
+                  <button type="button" class="status-inline amber-btn" onclick={() => (bindEmailModalOpen = true)}>
+                    <i class="dot-amber"></i>待补绑安全邮箱（点此绑定）
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+
+          <!-- 右侧操作区：低频隐私开关收纳进脱离文档流的 Floating Popover（零 CLS 挤压） -->
+          <div class="xhh-hero-actions">
+            <div class="popover-anchor" bind:this={privacyAnchorEl}>
+              <button
+                type="button"
+                class="glass-pill-btn"
+                class:active={privacyPopoverOpen}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  privacyPopoverOpen = !privacyPopoverOpen;
+                }}
+              >
+                <SlidersHorizontal size={13} />
+                <span>名片与隐私</span>
+                <ChevronDown size={13} class={privacyPopoverOpen ? 'rot' : ''} />
+              </button>
+
+              {#if privacyPopoverOpen}
+                <!-- 脱离文档流 Floating Overlay：Curtain Reveal + Expo Ease-Out + Blur-to-Sharp + Staggered Reveal -->
+                <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+                <div class="privacy-floating-popover" role="dialog" aria-label="对外名片与隐私设置" tabindex="-1" onclick={(e) => e.stopPropagation()}>
+                  <i class="beam-track" aria-hidden="true"></i>
+
+                  <div class="stagger-row priv-preview" style:--delay="60ms">
+                    <span class="preview-label"><Eye size={12} />评论区对外名片实时预览</span>
+                    {#if publicPreview}
+                      <div class="preview-chip-row">
+                        <CommunityAvatar avatar={publicPreview.avatar} name={publicPreview.displayName} size={28} online />
+                        <b>{publicPreview.displayName}</b>
+                        {#if publicPreview.steamVerified}<span class="mini-badge emerald">已认证</span>{/if}
+                        {#if publicPreview.playtime}<span class="mini-badge mono">{publicPreview.playtime}h</span>{/if}
+                        <span class="mini-badge" class:emerald={publicPreview.profilePublic}>
+                          {publicPreview.profilePublic ? 'Steam主页公开' : 'Steam主页隐藏'}
+                        </span>
+                      </div>
+                    {/if}
+                  </div>
+
+                  <div class="stagger-row priv-row" style:--delay="130ms">
+                    <div>
+                      <b>对外展示名称</b>
+                      <p class="muted">默认仅显示自定义名，保护原名</p>
+                    </div>
+                    <div class="seg-mini">
+                      <button
+                        type="button"
+                        class:on={u.name_mode === 'custom_only'}
+                        onclick={() => updatePrivacyField({ name_mode: 'custom_only' })}
+                      >自定义名</button>
+                      <button
+                        type="button"
+                        class:on={u.name_mode === 'steam_name'}
+                        disabled={!u.steam_bound}
+                        onclick={() => updatePrivacyField({ name_mode: 'steam_name' })}
+                      >Steam名</button>
+                    </div>
+                  </div>
+
+                  <div class="stagger-row priv-row" style:--delay="200ms">
+                    <div>
+                      <b>展示认证玩家标识</b>
+                      <p class="muted">评论区亮起绿色认证徽章</p>
+                    </div>
+                    <Toggle
+                      on={u.show_steam_verified}
+                      onchange={() => updatePrivacyField({ show_steam_verified: !u.show_steam_verified })}
+                      label="展示认证标识"
+                    />
+                  </div>
+
+                  <div class="stagger-row priv-row" style:--delay="270ms">
+                    <div>
+                      <b>展示求生之路 2 游戏时长</b>
+                      <p class="muted">关闭后隐藏游玩小时数</p>
+                    </div>
+                    <Toggle
+                      on={u.show_l4d2_playtime}
+                      onchange={() => updatePrivacyField({ show_l4d2_playtime: !u.show_l4d2_playtime })}
+                      label="展示游戏时长"
+                    />
+                  </div>
+
+                  <div class="stagger-row priv-row" style:--delay="340ms">
+                    <div>
+                      <b>允许访问我的 Steam 主页</b>
+                      <p class="muted">默认关闭，开启方便招募固定队友</p>
+                    </div>
+                    <Toggle
+                      on={u.show_steam_profile}
+                      onchange={() => updatePrivacyField({ show_steam_profile: !u.show_steam_profile })}
+                      label="公开Steam主页"
+                    />
+                  </div>
+                </div>
+              {/if}
+            </div>
+
+            <button type="button" class="glass-pill-btn subtle" onclick={logoutCommunityAccount} title="退出当前账号">
+              <LogOut size={13} /><span>退出</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 小黑盒四宫格胶囊导航条 -->
+        <div class="xhh-stats-bar">
+          <button type="button" class="stat-cell" class:active={contentTab === 'favorites'} onclick={() => (contentTab = 'favorites')}>
+            <b class="mono">{favoriteMods.length}</b>
+            <span>收藏地图</span>
+          </button>
+          <button type="button" class="stat-cell" class:active={contentTab === 'collections'} onclick={() => (contentTab = 'collections')}>
+            <b class="mono">{u.stats?.collections_count ?? 2}</b>
+            <span>开黑图单</span>
+          </button>
+          <button type="button" class="stat-cell" class:active={contentTab === 'comments'} onclick={() => (contentTab = 'comments')}>
+            <b class="mono">{u.my_comments?.length ?? 0}</b>
+            <span>我的评价</span>
+          </button>
+          <div class="stat-cell static">
+            <b class="mono">{u.stats?.likes_received ?? 18}</b>
+            <span>获赞与认同</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 轻盈单行悬浮灵动岛：L4D2 游戏联动状态胶囊（翠绿已就绪 vs 琥珀金待绑定） -->
+      <section class="glass-island l4d2-capsule-bar">
+        <div class="l4d2-left">
+          <span class="l4d2-badge mono">L4D2</span>
+          <div class="l4d2-meta">
+            <div class="l4d2-headline">
+              <b>求生之路 2 · 本机游戏档案</b>
+              {#if u.steam_bound}
+                <span class="emerald-status-pill"><i class="breathe-dot"></i>Steam 已联动 · {u.steam_persona_name || '已认证'}</span>
+              {:else}
+                <span class="amber-status-pill"><i class="amber-dot"></i>待关联本机 Steam</span>
+              {/if}
+            </div>
+            <div class="l4d2-chips mono">
+              <span>游戏时长：<b>{u.steam_bound ? `${playtimeHours} h` : '待同步'}</b></span>
+              <span>·</span>
+              <span>本机已装 Mod：<b class="emerald-txt">{app.mods.length} 项</b></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="l4d2-right">
+          {#if !u.email_verified}
+            <button type="button" class="glass-pill-btn" onclick={() => (bindEmailModalOpen = true)}>
+              <Mail size={13} />补绑邮箱
+            </button>
+          {/if}
+          {#if u.steam_bound}
+            <button
+              type="button"
+              class="glass-pill-btn subtle"
+              title={u.can_unbind_steam ? '安全解绑 Steam' : '需先绑定邮箱并设置密码后才可解绑'}
+              onclick={handleUnbindSteam}
+            >
+              解绑 Steam
+            </button>
+          {:else}
+            <button type="button" class="emerald-cta-btn" disabled={busy} onclick={handleDesktopSteamSync}>
+              <Gamepad2 size={15} />
+              <span>{steam.profile ? `一键关联「${steam.profile.personaName}」` : '一键关联本机 Steam'}</span>
+            </button>
+          {/if}
+        </div>
+      </section>
+
+      <!-- 主舞台内容区：大圆角通透玻璃 + 交错浮入动画 -->
+      <section class="glass-island xhh-bottom-panel">
+        <div class="bottom-tabs">
+          <button type="button" class:on={contentTab === 'favorites'} onclick={() => (contentTab = 'favorites')}>
+            <Star size={14} />收藏的地图 ({favoriteMods.length})
+          </button>
+          <button type="button" class:on={contentTab === 'collections'} onclick={() => (contentTab = 'collections')}>
+            <Package size={14} />我的开黑图单 (2)
+          </button>
+          <button type="button" class:on={contentTab === 'comments'} onclick={() => (contentTab = 'comments')}>
+            <MessageSquare size={14} />我的评价 ({u.my_comments?.length ?? 0})
           </button>
         </div>
 
-        <div class="perks-row">
-          <div><ShieldCheck size={14} /><span>零手机号隐私保护</span></div>
-          <div><Star size={14} /><span>多端同步收藏与8位图单码</span></div>
-          <div><MessageSquare size={14} /><span>真实玩家防刷榜排雷权重</span></div>
-        </div>
-      </section>
-
-      <section class="email-auth-card">
-        <div class="auth-tabs" role="tablist">
-          <button type="button" class:on={authTab === 'register'} onclick={() => (authTab = 'register')}>邮箱注册</button>
-          <button type="button" class:on={authTab === 'login'} onclick={() => (authTab = 'login')}>密码登录</button>
-          <button type="button" class:on={authTab === 'reset'} onclick={() => (authTab = 'reset')}>找回密码</button>
-        </div>
-
-        {#if authTab === 'register'}
-          <form class="auth-form" onsubmit={handleRegister}>
-            <label class="field">
-              <span>邮箱地址</span>
-              <div class="input-icon">
-                <Mail size={15} />
-                <input type="email" bind:value={email} required placeholder="请输入常用邮箱（无需手机号）" />
-              </div>
-            </label>
-
-            <label class="field">
-              <span>邮箱验证码</span>
-              <div class="code-row">
-                <input bind:value={code} required maxlength="6" class="mono" placeholder="输入 6 位验证码" />
+        {#if contentTab === 'favorites'}
+          {#if favoriteMods.length === 0}
+            <div class="empty-mini">
+              <p>还没有收藏战役地图，去地图社区逛逛吧</p>
+              <button type="button" class="emerald-cta-btn" onclick={() => (app.route = 'community')}>前往地图社区</button>
+            </div>
+          {:else}
+            <div class="fav-grid">
+              {#each favoriteMods as m, idx (m.id)}
                 <button
                   type="button"
-                  class="btn"
-                  disabled={busy || cooldown > 0}
-                  onclick={() => handleSendCode(email, 'register')}
+                  class="fav-card"
+                  style:--delay="{80 + idx * 70}ms"
+                  onclick={() => jumpToCommunityMod(m.id)}
                 >
-                  {cooldown > 0 ? `${cooldown}s 后重发` : '获取验证码'}
-                </button>
-              </div>
-              {#if devCodeHint}
-                <div class="dev-code-banner">
-                  <span>本地联调验证码：<b class="mono">{devCodeHint}</b></span>
-                  <button type="button" class="link-btn" onclick={() => (code = devCodeHint)}>一键填入</button>
-                </div>
-              {/if}
-            </label>
-
-            <label class="field">
-              <span>设置密码</span>
-              <div class="input-icon">
-                <Lock size={15} />
-                <input type="password" bind:value={password} required minlength="8" maxlength="64" placeholder="设置 8 位以上登录密码" />
-              </div>
-            </label>
-
-            <label class="field">
-              <span>昵称 <i class="opt-tag">选填</i></span>
-              <div class="input-icon">
-                <UserRound size={15} />
-                <input bind:value={nickname} maxlength="32" placeholder="留空自动生成默认昵称，注册后可随时修改" />
-              </div>
-            </label>
-
-            <button type="submit" class="btn primary submit-btn" disabled={busy}>
-              {busy ? '正在创建账号…' : '立即注册'}
-            </button>
-          </form>
-        {:else if authTab === 'login'}
-          <form class="auth-form" onsubmit={handleLogin}>
-            <label class="field">
-              <span>注册邮箱</span>
-              <div class="input-icon">
-                <Mail size={15} />
-                <input type="email" bind:value={email} required placeholder="输入已注册的邮箱地址" />
-              </div>
-            </label>
-
-            <label class="field">
-              <span>登录密码</span>
-              <div class="input-icon">
-                <Lock size={15} />
-                <input type="password" bind:value={password} required placeholder="输入登录密码" />
-              </div>
-            </label>
-
-            <button type="submit" class="btn primary submit-btn" disabled={busy}>
-              {busy ? '正在登录…' : '登录社区账号'}
-            </button>
-            <p class="muted" style="text-align:center;font-size:12px;margin:4px 0 0;">
-              还没有账号？<button type="button" class="link-btn" onclick={() => (authTab = 'register')}>去用邮箱免费注册</button>
-            </p>
-          </form>
-        {:else}
-          <form class="auth-form" onsubmit={handleResetPassword}>
-            <label class="field">
-              <span>已绑定邮箱</span>
-              <input type="email" bind:value={email} required placeholder="输入账号绑定的邮箱" />
-            </label>
-            <label class="field">
-              <span>邮箱验证码</span>
-              <div class="code-row">
-                <input bind:value={code} required maxlength="6" class="mono" placeholder="6 位验证码" />
-                <button type="button" class="btn" disabled={busy || cooldown > 0} onclick={() => handleSendCode(email, 'reset_password')}>
-                  {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
-                </button>
-              </div>
-              {#if devCodeHint}
-                <div class="dev-code-banner">
-                  <span>本地联调验证码：<b class="mono">{devCodeHint}</b></span>
-                  <button type="button" class="link-btn" onclick={() => (code = devCodeHint)}>一键填入</button>
-                </div>
-              {/if}
-            </label>
-            <label class="field">
-              <span>设置新密码</span>
-              <input type="password" bind:value={password} required minlength="8" placeholder="输入至少 8 位新密码" />
-            </label>
-            <button type="submit" class="btn primary submit-btn" disabled={busy}>重置密码</button>
-          </form>
-        {/if}
-      </section>
-    </div>
-  {:else}
-    <!-- ==================== 已登录：小黑盒 App「我的」标签页风格个人主页 ==================== -->
-    <section class="xhh-hero-card">
-      <div class="xhh-top-row">
-        <button type="button" class="av-pick-trigger large" onclick={() => (avatarModalOpen = true)} title="更换头像（支持同步 Steam 头像或本地裁剪）">
-          <CommunityAvatar avatar={u.avatar} name={u.nickname} size={76} online />
-          <span class="cam-badge"><Camera size={13} /></span>
-        </button>
-
-        <div class="xhh-identity">
-          {#if editingProfile}
-            <div class="inline-edit-box">
-              <input bind:value={editNickname} maxlength="32" placeholder="自定义昵称" />
-              <input bind:value={editBio} maxlength="120" placeholder="写一句你的求生开黑签名…" />
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="btn sm primary" onclick={saveProfileEdits}><Check size={13} />保存</button>
-                <button type="button" class="btn sm ghost" onclick={() => (editingProfile = false)}>取消</button>
-              </div>
-            </div>
-          {:else}
-            <div class="name-line">
-              <h1>{u.nickname}</h1>
-              <span class="lv-pill mono"><i class="status-dot-sm"></i>Lv.{u.trust_level} {u.trust_level >= 1 ? '认证玩家' : '社区成员'}</span>
-              {#if u.is_verified_creator}<span class="creator-pill">认证作者</span>{/if}
-              <button type="button" class="icon-edit" onclick={startEditProfile} title="修改昵称与个性签名">
-                <Pencil size={13} />编辑资料
-              </button>
-            </div>
-            <p class="bio-line">{u.bio || '热爱求生之路 2 三方战役开黑与排雷。'}</p>
-            <div class="uid-line mono">
-              <span>UID {u.user_id}</span>
-              <span>·</span>
-              <span>{u.email_verified && u.email ? `已绑邮箱 ${u.email}` : '尚未绑定安全邮箱'}</span>
-            </div>
-          {/if}
-        </div>
-
-        <div class="xhh-hero-actions">
-          <button type="button" class="btn sm" onclick={() => (avatarModalOpen = true)}><Camera size={13} />换头像</button>
-          <button type="button" class="btn sm ghost" onclick={logoutCommunityAccount}><LogOut size={13} />退出登录</button>
-        </div>
-      </div>
-
-      <!-- 小黑盒经典四宫格社区数据条 -->
-      <div class="xhh-stats-bar">
-        <button type="button" class="stat-cell" class:active={contentTab === 'favorites'} onclick={() => (contentTab = 'favorites')}>
-          <b class="mono">{u.stats?.favorites_count ?? 0}</b>
-          <span>收藏地图</span>
-        </button>
-        <button type="button" class="stat-cell" class:active={contentTab === 'collections'} onclick={() => (contentTab = 'collections')}>
-          <b class="mono">{u.stats?.collections_count ?? 2}</b>
-          <span>开黑图单</span>
-        </button>
-        <button type="button" class="stat-cell" class:active={contentTab === 'comments'} onclick={() => (contentTab = 'comments')}>
-          <b class="mono">{u.stats?.comments_count ?? 0}</b>
-          <span>我的评价</span>
-        </button>
-        <div class="stat-cell static">
-          <b class="mono">{u.stats?.likes_received ?? 18}</b>
-          <span>获赞与认同</span>
-        </div>
-      </div>
-    </section>
-
-    <!-- 小黑盒灵魂设计：Left 4 Dead 2 游戏数据绑定卡 + 隐私名片实时开关 -->
-    <div class="xhh-mid-grid">
-      <section class="game-bind-card">
-        <div class="gb-header">
-          <div class="gb-title">
-            <span class="l4d2-tag mono">L4D2</span>
-            <div>
-              <h3>求生之路 2 · 游戏档案与本机联动</h3>
-              <p class="muted">绑定后解锁真实时长徽章与高权重排雷评价</p>
-            </div>
-          </div>
-          {#if u.steam_bound}
-            <span class="bound-pill"><i class="status-dot-sm"></i>已关联 Steam</span>
-          {:else}
-            <button type="button" class="btn sm primary" disabled={busy} onclick={handleDesktopSteamSync}>
-              <Gamepad2 size={14} />一键绑定本机 Steam
-            </button>
-          {/if}
-        </div>
-
-        <div class="gb-metrics">
-          <div class="gbm-box">
-            <span class="muted">求生之路 2 总时长</span>
-            <strong class="mono">{u.steam_bound ? `${playtimeHours} h` : '未同步'}</strong>
-          </div>
-          <div class="gbm-box">
-            <span class="muted">启动器本机已装 Mod</span>
-            <strong class="mono">{app.mods.length} 项</strong>
-          </div>
-          <div class="gbm-box">
-            <span class="muted">关联 Steam 昵称</span>
-            <strong>{u.steam_bound ? u.steam_persona_name || '已关联' : '未关联'}</strong>
-          </div>
-        </div>
-
-        <div class="security-strip">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <ShieldCheck size={14} style="color:var(--md-primary);flex:none;" />
-            <b>账号安全状态：</b>
-            {#if !u.email_verified}
-              <span class="warn-txt">当前仅通过 Steam 登录，建议补绑邮箱与密码以支持网页端独立登录</span>
-            {:else}
-              <span class="muted">邮箱与密码已就绪，支持启动器与网页双端登录</span>
-            {/if}
-          </div>
-          <div style="display:flex;gap:8px;">
-            {#if !u.email_verified}
-              <button type="button" class="btn sm primary" onclick={() => (bindEmailModalOpen = true)}>
-                <Mail size={13} />补绑安全邮箱
-              </button>
-            {/if}
-            {#if u.steam_bound}
-              <button
-                type="button"
-                class="btn sm ghost"
-                title={u.can_unbind_steam ? '安全解绑 Steam' : '需先绑定邮箱并设置密码后才可解绑'}
-                onclick={handleUnbindSteam}
-              >
-                解绑 Steam
-              </button>
-            {/if}
-          </div>
-        </div>
-      </section>
-
-      <!-- 右侧：4 个细粒度对外展示隐私开关 + 实时名片预览 -->
-      <section class="privacy-card">
-        <div class="priv-preview">
-          <span class="muted" style="font-size:11px;display:inline-flex;align-items:center;gap:5px;">
-            <Eye size={12} />评论区对外名片实时预览：
-          </span>
-          {#if publicPreview}
-            <div class="preview-chip-row">
-              <CommunityAvatar avatar={publicPreview.avatar} name={publicPreview.displayName} size={28} />
-              <b>{publicPreview.displayName}</b>
-              {#if publicPreview.steamVerified}<span class="mini-badge emerald">已认证</span>{/if}
-              {#if publicPreview.playtime}<span class="mini-badge mono">{publicPreview.playtime}h</span>{/if}
-              <span class="mini-badge" class:emerald={publicPreview.profilePublic}>
-                {publicPreview.profilePublic ? '主页公开' : 'Steam主页已隐藏'}
-              </span>
-            </div>
-          {/if}
-        </div>
-
-        <div class="priv-row">
-          <div>
-            <b>对外展示名称</b>
-            <p class="muted">默认仅显示社区自定义名，不暴露原名</p>
-          </div>
-          <div class="seg">
-            <button
-              type="button"
-              class:on={u.name_mode === 'custom_only'}
-              onclick={() => updatePrivacyField({ name_mode: 'custom_only' })}
-            >自定义名</button>
-            <button
-              type="button"
-              class:on={u.name_mode === 'steam_name'}
-              disabled={!u.steam_bound}
-              onclick={() => updatePrivacyField({ name_mode: 'steam_name' })}
-            >Steam名</button>
-          </div>
-        </div>
-
-        <div class="priv-row">
-          <div>
-            <b>展示认证玩家标识</b>
-            <p class="muted">证明真实求生玩家身份</p>
-          </div>
-          <Toggle
-            on={u.show_steam_verified}
-            onchange={() => updatePrivacyField({ show_steam_verified: !u.show_steam_verified })}
-            label="展示已认证徽章"
-          />
-        </div>
-
-        <div class="priv-row">
-          <div>
-            <b>展示求生之路 2 游戏时长</b>
-            <p class="muted">关闭后评论区隐藏小时数</p>
-          </div>
-          <Toggle
-            on={u.show_l4d2_playtime}
-            onchange={() => updatePrivacyField({ show_l4d2_playtime: !u.show_l4d2_playtime })}
-            label="展示游戏时长"
-          />
-        </div>
-
-        <div class="priv-row">
-          <div>
-            <b>允许访问我的 Steam 主页</b>
-            <p class="muted">默认关闭，开启方便找固定开黑队友</p>
-          </div>
-          <Toggle
-            on={u.show_steam_profile}
-            onchange={() => updatePrivacyField({ show_steam_profile: !u.show_steam_profile })}
-            label="公开Steam主页"
-          />
-        </div>
-      </section>
-    </div>
-
-    <!-- 下方小黑盒「我的收藏 / 开黑图单 / 历史评价」内容区 -->
-    <section class="xhh-bottom-panel">
-      <div class="bottom-tabs">
-        <button type="button" class:on={contentTab === 'favorites'} onclick={() => (contentTab = 'favorites')}>
-          <Star size={14} />收藏的地图 ({favoriteMods.length})
-        </button>
-        <button type="button" class:on={contentTab === 'collections'} onclick={() => (contentTab = 'collections')}>
-          <Package size={14} />我的开黑图单 (2)
-        </button>
-        <button type="button" class:on={contentTab === 'comments'} onclick={() => (contentTab = 'comments')}>
-          <MessageSquare size={14} />我的评论 ({u.my_comments?.length ?? 0})
-        </button>
-      </div>
-
-      {#if contentTab === 'favorites'}
-        {#if favoriteMods.length === 0}
-          <div class="empty-mini">
-            <p>还没有收藏战役地图，去地图社区逛逛吧！</p>
-            <button type="button" class="btn primary" onclick={() => (app.route = 'community')}>前往地图社区</button>
-          </div>
-        {:else}
-          <div class="fav-grid">
-            {#each favoriteMods as m (m.id)}
-              <button type="button" class="fav-card" onclick={() => jumpToCommunityMod(m.id)}>
-                <div class="fav-art">
-                  {#if m.cover_url}<img src={m.cover_url} alt={m.title_zh} />{/if}
-                  <span class="fav-ch">{m.chapters_count} 章节</span>
-                </div>
-                <div class="fav-body">
-                  <b>{m.title_zh}</b>
-                  <span class="muted" style="display:inline-flex;align-items:center;gap:4px;">
-                    {m.title_en} · <ThumbsUp size={11} /> {Math.round(m.rank_score * 100)}%
-                  </span>
-                </div>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      {:else if contentTab === 'collections'}
-        <div class="col-list">
-          <div class="col-item">
-            <div>
-              <b>周末四黑无紫黑格爽图包</b>
-              <p class="muted">包含《地陨浩劫》《水坝围城》《74号扇区》· 共 3 张战役地图</p>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <code class="sync-pill mono">NN4K-2026</code>
-              <button
-                type="button"
-                class="btn sm"
-                onclick={() => {
-                  navigator.clipboard?.writeText('NN4K-2026');
-                  app.toast('已复制同步码 NN4K-2026，发给队友即可一键配齐');
-                }}
-              >
-                <Copy size={12} />复制同步码
-              </button>
-            </div>
-          </div>
-          <div class="col-item">
-            <div>
-              <b>硬核恐怖解谜长夜专场</b>
-              <p class="muted">包含《寂静岭：彼岸人生 v6.0》《神童基地》· 共 2 张地图</p>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <code class="sync-pill mono">SH60-9921</code>
-              <button
-                type="button"
-                class="btn sm"
-                onclick={() => {
-                  navigator.clipboard?.writeText('SH60-9921');
-                  app.toast('已复制同步码 SH60-9921');
-                }}
-              >
-                <Copy size={12} />复制同步码
-              </button>
-            </div>
-          </div>
-        </div>
-      {:else}
-        {#if !u.my_comments?.length}
-          <div class="empty-mini">
-            <p>暂未发表过地图评论，通关后去给其他玩家排个雷吧！</p>
-          </div>
-        {:else}
-          <div class="col-list">
-            {#each u.my_comments as cm (cm.id)}
-              <div class="col-item">
-                <div>
-                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
-                    <b>《{cm.mod_title}》</b>
-                    <span class="muted mono" style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;">
-                      {cm.created_at} · <ThumbsUp size={11} /> {cm.like_count}
+                  <div class="fav-art">
+                    {#if m.cover_url}<img src={m.cover_url} alt={m.title_zh} />{/if}
+                    <span class="fav-ch">{m.chapters_count} 章节</span>
+                  </div>
+                  <div class="fav-body">
+                    <b>{m.title_zh}</b>
+                    <span class="muted" style="display:inline-flex;align-items:center;gap:4px;">
+                      {m.title_en} · <ThumbsUp size={11} /> {Math.round(m.rank_score * 100)}%
                     </span>
                   </div>
-                  <p style="margin:0;color:var(--fg-2);"><RichCommentText text={cm.content} size={19} /></p>
-                </div>
-                <button type="button" class="btn sm ghost" onclick={() => jumpToCommunityMod(cm.mod_id)}>
-                  查看原帖<ExternalLink size={12} />
+                </button>
+              {/each}
+            </div>
+          {/if}
+        {:else if contentTab === 'collections'}
+          <div class="col-list">
+            <div class="col-item" style:--delay="80ms">
+              <div>
+                <b>周末四黑无紫黑格爽图包</b>
+                <p class="muted">包含《地陨浩劫》《水坝围城》《74号扇区》· 共 3 张战役地图</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <code class="sync-pill mono">NN4K-2026</code>
+                <button
+                  type="button"
+                  class="glass-pill-btn"
+                  onclick={() => {
+                    navigator.clipboard?.writeText('NN4K-2026');
+                    app.toast('已复制同步码 NN4K-2026，发给队友即可一键配齐');
+                  }}
+                >
+                  <Copy size={12} />复制同步码
                 </button>
               </div>
-            {/each}
+            </div>
+            <div class="col-item" style:--delay="150ms">
+              <div>
+                <b>硬核恐怖解谜长夜专场</b>
+                <p class="muted">包含《寂静岭：彼岸人生 v6.0》《神童基地》· 共 2 张地图</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <code class="sync-pill mono">SH60-9921</code>
+                <button
+                  type="button"
+                  class="glass-pill-btn"
+                  onclick={() => {
+                    navigator.clipboard?.writeText('SH60-9921');
+                    app.toast('已复制同步码 SH60-9921');
+                  }}
+                >
+                  <Copy size={12} />复制同步码
+                </button>
+              </div>
+            </div>
           </div>
+        {:else}
+          {#if !u.my_comments?.length}
+            <div class="empty-mini">
+              <p>暂未发表过地图评论，通关后去给其他玩家排个雷吧</p>
+            </div>
+          {:else}
+            <div class="col-list">
+              {#each u.my_comments as cm, idx (cm.id)}
+                <div class="col-item" style:--delay="{80 + idx * 65}ms">
+                  <div>
+                    <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                      <b>《{cm.mod_title}》</b>
+                      <span class="muted mono" style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;">
+                        {cm.created_at} · <ThumbsUp size={11} /> {cm.like_count}
+                      </span>
+                    </div>
+                    <p style="margin:0;color:var(--fg-2);"><RichCommentText text={cm.content} size={19} /></p>
+                  </div>
+                  <button type="button" class="glass-pill-btn subtle" onclick={() => jumpToCommunityMod(cm.mod_id)}>
+                    查看原帖<ExternalLink size={12} />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
         {/if}
-      {/if}
-    </section>
-  {/if}
+      </section>
+    {/if}
+  </div>
 </div>
 
-<!-- ==================== 头像工坊弹窗（同步本机 Steam 真头像 / 8 款求生角色徽章 / 本地裁剪上传） ==================== -->
+<!-- ==================== 头像工坊弹窗（Curtain Reveal + Staggered Reveal） ==================== -->
 {#if avatarModalOpen}
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) avatarModalOpen = false; }} onkeydown={() => {}}>
     <div class="modal-box">
+      <i class="beam-track" aria-hidden="true"></i>
       <div class="modal-head">
         <h3 style="display:inline-flex;align-items:center;gap:7px;"><Camera size={16} />更换个人头像</h3>
         <button type="button" class="btn sm ghost" onclick={() => (avatarModalOpen = false)}>✕</button>
@@ -836,7 +880,7 @@
         {#if steam.profile?.avatar || u?.steam_avatar}
           {@const stAv = steam.profile?.avatar || u?.steam_avatar}
           <button type="button" class="steam-av-option" onclick={() => pickAvatar(stAv!)}>
-            <CommunityAvatar avatar={stAv} name={steam.profile?.personaName ?? 'Steam'} size={42} />
+            <CommunityAvatar avatar={stAv} name={steam.profile?.personaName ?? 'Steam'} size={42} online />
             <div>
               <b>同步使用本机 Steam 头像</b>
               <span class="muted">直接采用启动器检测到的 Steam 原生头像</span>
@@ -851,18 +895,18 @@
         </label>
       </div>
 
-      <div class="muted" style="font-size:12px;margin:12px 0 8px;">精选极简治愈系预设头像：</div>
+      <div class="muted" style="font-size:12px;margin:14px 0 9px;">精选 Matcha 同系治愈风默认头像：</div>
       <div class="preset-grid">
         {#each AVATAR_PRESETS as p, idx (p.id)}
           {@const curAv = u ? u.avatar : registerAvatar}
           <button
             type="button"
             class="preset-item"
-            style:--stagger="{idx * 24}ms"
+            style:--stagger="{60 + idx * 45}ms"
             class:selected={curAv === p.id}
             onclick={() => pickAvatar(p.id)}
           >
-            <CommunityAvatar avatar={p.id} name={p.name} size={46} />
+            <CommunityAvatar avatar={p.id} name={u?.nickname ?? p.name} size={48} />
             <b>{p.name}</b>
             <span class="muted">{p.role}</span>
           </button>
@@ -876,6 +920,7 @@
 {#if bindEmailModalOpen}
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) bindEmailModalOpen = false; }} onkeydown={() => {}}>
     <div class="modal-box">
+      <i class="beam-track" aria-hidden="true"></i>
       <div class="modal-head">
         <h3 style="display:inline-flex;align-items:center;gap:7px;"><ShieldCheck size={16} />绑定安全邮箱与独立登录密码</h3>
         <button type="button" class="btn sm ghost" onclick={() => (bindEmailModalOpen = false)}>✕</button>
@@ -914,105 +959,170 @@
 {/if}
 
 <style>
+  /* 外层滚动容器：不再用 flex-shrink 压缩任何子卡片，彻底根治顶部头像名片被截断问题 */
   .acc-scroll {
     height: 100%;
     overflow-y: auto;
-    padding: 20px 26px 36px;
+    padding: 24px 32px 48px;
+  }
+  .acc-stage {
+    max-width: 1020px;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 18px;
   }
   .muted { color: var(--fg-3); font-size: 12px; margin: 0; }
 
-  /* ---------- 未登录双栏 ---------- */
+  /* ==================== 核心基座：LobeChat × Apple VisionOS 极透液态玻璃 + Magic UI 顶部呼吸流光条 ==================== */
+  .glass-island {
+    position: relative;
+    flex: none;
+    border-radius: 26px;
+    background: linear-gradient(
+      145deg,
+      rgb(255 255 255 / 0.085) 0%,
+      color-mix(in srgb, var(--md-surface-container) 46%, rgb(10 22 17 / 0.42)) 100%
+    );
+    backdrop-filter: blur(24px) saturate(155%);
+    -webkit-backdrop-filter: blur(24px) saturate(155%);
+    border: 1px solid rgb(255 255 255 / 0.14);
+    box-shadow:
+      inset 0 1.5px 0 rgb(255 255 255 / 0.18),
+      0 20px 48px -20px rgb(0 0 0 / 0.48);
+  }
+
+  /* 独立裁剪层承载 Border Beam，使父卡片保持 overflow: visible，既不截断头像也不裁切悬浮抽屉 */
+  .beam-track {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .beam-track::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -35%;
+    width: 65%;
+    height: 1.5px;
+    background: linear-gradient(90deg, transparent, rgb(110 231 183 / 0.92), rgb(167 243 208 / 0.95), transparent);
+    animation: border-beam-glide 6.2s ease-in-out infinite;
+  }
+  @keyframes border-beam-glide {
+    0%, 100% { transform: translateX(0%); opacity: 0.35; }
+    50% { transform: translateX(190%); opacity: 1; }
+  }
+
+  /* ==================== 语义状态指示体系（翠绿在线就绪 / 高亮绿活跃 / 琥珀金待配置） ==================== */
+  .emerald-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 23px;
+    padding: 0 10px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: rgb(16 185 129 / 0.18);
+    color: #a7f3d0;
+    border: 1px solid rgb(52 211 153 / 0.36);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  }
+  .emerald-status-pill.bright {
+    background: rgb(16 185 129 / 0.3);
+    color: #ecfdf5;
+  }
+  .breathe-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px rgb(34 197 94 / 0.9);
+    animation: dot-pulse 2.4s ease-in-out infinite;
+  }
+  @keyframes dot-pulse {
+    0%, 100% { box-shadow: 0 0 8px rgb(34 197 94 / 0.95); transform: scale(1); }
+    50% { box-shadow: 0 0 3px rgb(34 197 94 / 0.4); transform: scale(0.88); }
+  }
+
+  .amber-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 23px;
+    padding: 0 10px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: rgb(245 158 11 / 0.16);
+    color: #fde68a;
+    border: 1px solid rgb(251 191 36 / 0.34);
+  }
+  .amber-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f59e0b;
+    box-shadow: 0 0 7px rgb(245 158 11 / 0.8);
+  }
+  .status-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .status-inline.ok { color: #a7f3d0; }
+  .dot-ok { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 6px rgb(34 197 94 / 0.8); }
+  .amber-btn { color: #fcd34d; cursor: pointer; }
+  .amber-btn:hover { text-decoration: underline; }
+  .dot-amber { width: 6px; height: 6px; border-radius: 50%; background: #f59e0b; }
+  .emerald-txt { color: #6ee7b7; }
+
+  /* ==================== 未登录双栏 ==================== */
   .auth-grid {
     display: grid;
-    grid-template-columns: 1.1fr 1fr;
+    grid-template-columns: 1.08fr 1fr;
     gap: 20px;
-    max-width: 1060px;
-    margin: 12px auto;
     width: 100%;
     align-items: stretch;
   }
   .steam-hero-card,
   .email-auth-card {
-    position: relative;
-    overflow: hidden;
-    padding: 24px;
-    border-radius: 22px;
-    background: color-mix(in srgb, var(--bg-1) 76%, rgb(14 26 21 / 0.65));
-    backdrop-filter: blur(22px) saturate(145%);
-    -webkit-backdrop-filter: blur(22px) saturate(145%);
-    border: 1px solid rgb(255 255 255 / 0.1);
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.13),
-      0 20px 44px -18px rgb(0 0 0 / 0.45);
+    padding: 26px;
     display: flex;
     flex-direction: column;
-  }
-  /* Magic UI 顶部呼吸流光边线 Border Beam */
-  .steam-hero-card::before,
-  .email-auth-card::before,
-  .xhh-hero-card::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: -30%;
-    width: 60%;
-    height: 1.5px;
-    background: linear-gradient(90deg, transparent, rgb(110 231 183 / 0.85), transparent);
-    animation: border-beam-glide 6.5s ease-in-out infinite;
-    pointer-events: none;
-  }
-  @keyframes border-beam-glide {
-    0%, 100% { transform: translateX(0%); opacity: 0.35; }
-    50% { transform: translateX(185%); opacity: 0.95; }
-  }
-  .opt-tag {
-    font-style: normal;
-    font-size: 11px;
-    color: var(--fg-3);
-    margin-left: 4px;
-  }
-  .status-dot-sm {
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: #22c55e;
-    box-shadow: 0 0 6px rgb(34 197 94 / 0.8);
-    margin-right: 5px;
-    vertical-align: middle;
   }
   .pill-kicker {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     align-self: flex-start;
-    height: 24px;
-    padding: 0 10px;
-    border-radius: 12px;
+    height: 25px;
+    padding: 0 11px;
+    border-radius: 99px;
     font-size: 11.5px;
     font-weight: 600;
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
+    background: rgb(16 185 129 / 0.2);
+    color: #a7f3d0;
+    border: 1px solid rgb(52 211 153 / 0.34);
   }
   .steam-hero-card h1 {
     font-size: 21px;
-    line-height: 1.4;
+    line-height: 1.42;
     margin: 14px 0 10px;
   }
   .sub-desc {
     color: var(--fg-2);
     font-size: 13px;
-    line-height: 1.7;
+    line-height: 1.72;
     margin: 0 0 20px;
   }
   .local-steam-box {
     padding: 16px;
-    border-radius: 14px;
-    background: color-mix(in srgb, var(--md-surface-bright) 75%, transparent);
-    border: 1px solid color-mix(in srgb, var(--md-primary) 35%, var(--line));
+    border-radius: 18px;
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(52 211 153 / 0.28);
     margin-bottom: 18px;
   }
   .ls-head {
@@ -1023,65 +1133,51 @@
   }
   .ls-title { font-weight: 600; font-size: 14px; }
   .ls-sub { color: var(--fg-3); font-size: 12px; margin-top: 2px; }
-  .full-btn { width: 100%; height: 38px; font-size: 13.5px; }
+  .full-btn { width: 100%; height: 38px; font-size: 13.5px; border-radius: 12px; }
   .perks-row {
     margin-top: auto;
     display: flex;
     flex-wrap: wrap;
     gap: 12px;
     padding-top: 14px;
-    border-top: 1px solid var(--line-soft);
+    border-top: 1px solid rgb(255 255 255 / 0.08);
     font-size: 12px;
-    color: var(--fg-2);
   }
-  .perks-row div { display: inline-flex; align-items: center; gap: 5px; color: var(--md-primary); }
+  .perks-row div { display: inline-flex; align-items: center; gap: 5px; color: #6ee7b7; }
   .perks-row span { color: var(--fg-2); }
 
   .auth-tabs {
     display: flex;
     gap: 4px;
     padding: 4px;
-    border-radius: 12px;
-    background: var(--bg);
+    border-radius: 13px;
+    background: rgb(0 0 0 / 0.24);
     margin-bottom: 16px;
   }
   .auth-tabs button {
     flex: 1;
     height: 30px;
-    border-radius: 9px;
+    border-radius: 10px;
     font-size: 13px;
     color: var(--fg-2);
-    transition: all var(--dur);
+    transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .auth-tabs button.on {
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    background: rgb(255 255 255 / 0.12);
+    color: #fff;
     font-weight: 600;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
   }
   .auth-form {
     display: flex;
     flex-direction: column;
     gap: 12px;
   }
-  .av-pick-trigger {
-    position: relative;
-    display: inline-flex;
-    border-radius: 50%;
-    transition: transform 180ms var(--ease-out);
-  }
-  .av-pick-trigger:hover { transform: scale(1.04); }
-  .cam-badge {
-    position: absolute;
-    right: -2px;
-    bottom: -2px;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    background: var(--md-primary);
-    color: var(--md-on-primary);
-    border: 2px solid var(--bg-1);
+  .opt-tag {
+    font-style: normal;
+    font-size: 11px;
+    color: var(--fg-3);
+    margin-left: 4px;
   }
   .field {
     display: flex;
@@ -1090,7 +1186,16 @@
     font-size: 12px;
     color: var(--fg-2);
   }
-  .field input { height: 36px; width: 100%; }
+  .field input {
+    height: 37px;
+    width: 100%;
+    border-radius: 11px;
+    background: rgb(0 0 0 / 0.22);
+    border: 1px solid rgb(255 255 255 / 0.12);
+  }
+  .field input:focus {
+    border-color: rgb(110 231 183 / 0.65);
+  }
   .input-icon {
     position: relative;
     display: flex;
@@ -1110,266 +1215,375 @@
     justify-content: space-between;
     align-items: center;
     padding: 6px 10px;
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--md-primary-container) 55%, transparent);
-    color: var(--md-on-primary-container);
+    border-radius: 10px;
+    background: rgb(16 185 129 / 0.18);
+    color: #a7f3d0;
     font-size: 12px;
   }
-  .link-btn { color: var(--md-primary); font-weight: 600; text-decoration: underline; }
-  .submit-btn { height: 38px; margin-top: 4px; font-size: 13.5px; }
+  .link-btn { color: #6ee7b7; font-weight: 600; text-decoration: underline; }
+  .submit-btn { height: 39px; margin-top: 4px; font-size: 13.5px; border-radius: 12px; }
 
-  /* ---------- 小黑盒「我的」个人主页（液态通透玻璃 + Border Beam） ---------- */
+  /* ==================== 已登录顶部个人名片岛（z-index 高于下方卡片以承载悬浮隐私抽屉） ==================== */
   .xhh-hero-card {
-    position: relative;
-    overflow: hidden;
-    padding: 22px 24px 16px;
-    border-radius: 22px;
-    background: linear-gradient(135deg, color-mix(in srgb, var(--md-primary-container) 34%, rgb(15 28 22 / 0.72)), color-mix(in srgb, var(--bg-1) 76%, transparent) 65%);
-    backdrop-filter: blur(22px) saturate(145%);
-    border: 1px solid rgb(255 255 255 / 0.11);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 18px 40px -18px rgb(0 0 0 / 0.42);
+    z-index: 25;
+    padding: 24px 26px 16px;
   }
   .xhh-top-row {
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: 20px;
   }
+  .av-pick-trigger {
+    position: relative;
+    flex: none;
+    display: inline-flex;
+    border-radius: 50%;
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .av-pick-trigger:hover { transform: scale(1.05); }
+  .av-pick-trigger:active { transform: scale(0.96); }
+  .cam-badge {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: #10b981;
+    color: #042f1e;
+    border: 2px solid rgb(15 28 22 / 0.9);
+    box-shadow: 0 4px 10px rgb(0 0 0 / 0.35);
+  }
+
   .xhh-identity { flex: 1; min-width: 0; }
-  .name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .name-line h1 { margin: 0; font-size: 20px; font-weight: 700; }
-  .lv-pill {
-    height: 21px;
-    padding: 0 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    line-height: 21px;
-    font-weight: 600;
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
-  }
-  .creator-pill {
-    height: 21px;
-    padding: 0 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    line-height: 21px;
-    font-weight: 600;
-    background: var(--md-primary);
-    color: var(--md-on-primary);
-  }
+  .name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .name-line h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: 0.01em; }
   .icon-edit {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 12px;
     color: var(--fg-3);
-    padding: 2px 8px;
-    border-radius: 6px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: rgb(255 255 255 / 0.05);
+    transition: all 160ms ease;
   }
-  .icon-edit:hover { color: var(--fg); background: var(--hover); }
-  .bio-line { margin: 5px 0 4px; color: var(--fg-2); font-size: 13px; }
-  .uid-line { display: flex; gap: 8px; font-size: 11.5px; color: var(--fg-3); }
-  .inline-edit-box { display: flex; flex-direction: column; gap: 6px; max-width: 420px; }
-  .xhh-hero-actions { display: flex; gap: 8px; align-self: flex-start; }
+  .icon-edit:hover { color: #fff; background: rgb(255 255 255 / 0.12); }
+  .bio-line { margin: 7px 0 6px; color: var(--fg-2); font-size: 13px; }
+  .uid-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11.5px; color: var(--fg-3); }
+  .inline-edit-box { display: flex; flex-direction: column; gap: 7px; max-width: 420px; }
 
-  .xhh-stats-bar {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
+  .xhh-hero-actions {
+    display: flex;
+    align-items: center;
     gap: 8px;
-    margin-top: 16px;
-    padding-top: 12px;
-    border-top: 1px solid var(--line-soft);
+    align-self: flex-start;
+    flex: none;
   }
-  .stat-cell {
-    display: flex;
-    flex-direction: column;
+  .glass-pill-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 2px;
-    padding: 8px;
-    border-radius: 12px;
-    transition: background var(--dur);
+    gap: 6px;
+    height: 32px;
+    padding: 0 13px;
+    border-radius: 99px;
+    font-size: 12.5px;
+    color: var(--fg);
+    background: rgb(255 255 255 / 0.07);
+    border: 1px solid rgb(255 255 255 / 0.14);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+    transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .stat-cell:not(.static):hover,
-  .stat-cell.active {
-    background: color-mix(in srgb, var(--md-secondary-container) 55%, transparent);
+  .glass-pill-btn:hover,
+  .glass-pill-btn.active {
+    background: rgb(16 185 129 / 0.22);
+    border-color: rgb(52 211 153 / 0.5);
+    color: #ecfdf5;
+    transform: translateY(-1px);
   }
-  .stat-cell b { font-size: 18px; color: var(--fg); }
-  .stat-cell span { font-size: 11.5px; color: var(--fg-3); }
+  .glass-pill-btn:active { transform: scale(0.96); }
+  .glass-pill-btn.subtle { color: var(--fg-2); background: rgb(255 255 255 / 0.04); }
+  .glass-pill-btn :global(.rot) { transform: rotate(180deg); transition: transform 240ms cubic-bezier(0.16, 1, 0.3, 1); }
 
-  /* ---------- 中部 L4D2 游戏卡 + 隐私卡 ---------- */
-  .xhh-mid-grid {
-    display: grid;
-    grid-template-columns: 1.15fr 1fr;
-    gap: 16px;
-  }
-  .game-bind-card,
-  .privacy-card,
-  .xhh-bottom-panel {
-    padding: 18px 20px;
-    border-radius: 20px;
-    background: color-mix(in srgb, var(--bg-1) 76%, rgb(14 25 20 / 0.62));
-    backdrop-filter: blur(18px) saturate(140%);
-    border: 1px solid rgb(255 255 255 / 0.09);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
-  }
-  .gb-header {
-    display: flex;
-    justify-content: space-between;
+  .emerald-cta-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 12px;
-    margin-bottom: 14px;
-  }
-  .gb-title { display: flex; align-items: center; gap: 12px; }
-  .gb-title h3 { margin: 0; font-size: 15px; }
-  .l4d2-tag {
-    width: 44px;
-    height: 44px;
-    border-radius: 11px;
-    display: grid;
-    place-items: center;
-    font-weight: 800;
-    font-size: 13px;
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
-    border: 1px solid color-mix(in srgb, var(--md-primary) 40%, transparent);
-  }
-  .bound-pill {
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 13px;
-    font-size: 12px;
-    line-height: 26px;
-    background: color-mix(in srgb, var(--md-primary-container) 75%, transparent);
-    color: var(--md-on-primary-container);
+    gap: 7px;
+    height: 34px;
+    padding: 0 16px;
+    border-radius: 99px;
+    font-size: 12.5px;
     font-weight: 600;
+    color: #032617;
+    background: linear-gradient(135deg, #6ee7b7, #34d399);
+    box-shadow: 0 8px 20px -6px rgb(16 185 129 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.45);
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease;
   }
-  .gb-metrics {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 10px;
-    margin-bottom: 14px;
+  .emerald-cta-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
+  .emerald-cta-btn:active { transform: scale(0.96); }
+
+  /* ==================== 悬浮折叠抽屉 Popover（Curtain Reveal + Blur-to-Sharp + Staggered Reveal） ==================== */
+  .popover-anchor { position: relative; }
+  .privacy-floating-popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 10px);
+    z-index: 85;
+    width: 380px;
+    padding: 15px 17px 13px;
+    border-radius: 24px;
+    background: linear-gradient(155deg, rgb(22 38 31 / 0.88), rgb(11 21 17 / 0.92));
+    backdrop-filter: blur(28px) saturate(165%);
+    -webkit-backdrop-filter: blur(28px) saturate(165%);
+    border: 1px solid rgb(255 255 255 / 0.16);
+    box-shadow:
+      inset 0 1.5px 0 rgb(255 255 255 / 0.2),
+      0 28px 64px -12px rgb(0 0 0 / 0.72);
+    transform-origin: top right;
+    animation: curtain-unfold 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
-  .gbm-box {
-    padding: 12px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+
+  @keyframes curtain-unfold {
+    from {
+      opacity: 0;
+      filter: blur(10px);
+      transform: translateY(-8px) scale(0.97);
+      clip-path: inset(0 0 100% 0 round 24px);
+    }
+    to {
+      opacity: 1;
+      filter: blur(0);
+      transform: translateY(0) scale(1);
+      clip-path: inset(0 0 0 0 round 24px);
+    }
   }
-  .gbm-box strong { font-size: 16px; color: var(--md-primary); }
-  .security-strip {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-    padding: 10px 12px;
-    border-radius: 11px;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
-    font-size: 12px;
+
+  .stagger-row {
+    animation: stagger-float 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: var(--delay, 80ms);
   }
-  .warn-txt { color: var(--warn, #f6c977); }
+  @keyframes stagger-float {
+    from { opacity: 0; filter: blur(4px); transform: translateY(7px); }
+    to { opacity: 1; filter: blur(0); transform: translateY(0); }
+  }
 
   .priv-preview {
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid color-mix(in srgb, var(--md-primary) 50%, var(--line));
-    margin-bottom: 10px;
+    padding: 11px 13px;
+    border-radius: 16px;
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(52 211 153 / 0.32);
+    margin-bottom: 8px;
+  }
+  .preview-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--fg-3);
   }
   .preview-chip-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 7px;
-    margin-top: 6px;
+    margin-top: 7px;
   }
   .mini-badge {
     height: 20px;
-    padding: 0 7px;
-    border-radius: 6px;
+    padding: 0 8px;
+    border-radius: 99px;
     font-size: 11px;
     line-height: 20px;
-    background: var(--bg-3);
+    background: rgb(255 255 255 / 0.08);
     color: var(--fg-2);
   }
   .mini-badge.emerald {
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
+    background: rgb(16 185 129 / 0.22);
+    color: #a7f3d0;
+    border: 1px solid rgb(52 211 153 / 0.32);
   }
   .priv-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    padding: 8px 0;
-    border-top: 1px solid var(--line-soft);
+    padding: 9px 2px;
+    border-top: 1px solid rgb(255 255 255 / 0.07);
     font-size: 12.5px;
   }
+  .seg-mini {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 9px;
+    background: rgb(0 0 0 / 0.28);
+    border: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .seg-mini button {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    color: var(--fg-3);
+  }
+  .seg-mini button.on {
+    background: rgb(16 185 129 / 0.28);
+    color: #ecfdf5;
+    font-weight: 600;
+  }
+  .seg-mini button:disabled { opacity: 0.38; cursor: not-allowed; }
 
-  /* ---------- 底部收藏/图单/评论 ---------- */
+  /* 四宫格数据条 */
+  .xhh-stats-bar {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgb(255 255 255 / 0.09);
+  }
+  .stat-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    padding: 9px 8px;
+    border-radius: 16px;
+    transition: all 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .stat-cell:not(.static):hover,
+  .stat-cell.active {
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+  }
+  .stat-cell b { font-size: 19px; color: #fff; }
+  .stat-cell span { font-size: 11.5px; color: var(--fg-3); }
+
+  /* ==================== 中部轻盈灵动岛：L4D2 单行胶囊栏 ==================== */
+  .l4d2-capsule-bar {
+    z-index: 10;
+    padding: 15px 22px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  .l4d2-left {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .l4d2-badge {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 13px;
+    background: rgb(16 185 129 / 0.18);
+    color: #a7f3d0;
+    border: 1px solid rgb(52 211 153 / 0.32);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  }
+  .l4d2-headline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px;
+    margin-bottom: 3px;
+  }
+  .l4d2-headline b { font-size: 14.5px; }
+  .l4d2-chips {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--fg-3);
+  }
+  .l4d2-chips b { color: var(--fg); }
+  .l4d2-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* ==================== 底部收藏 / 图单 / 评价画廊 ==================== */
+  .xhh-bottom-panel {
+    z-index: 5;
+    padding: 20px 24px 24px;
+  }
   .bottom-tabs {
     display: flex;
     gap: 6px;
-    margin-bottom: 14px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgb(255 255 255 / 0.09);
   }
   .bottom-tabs button {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
-    padding: 0 12px;
-    border-radius: 10px;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 99px;
     color: var(--fg-2);
     font-size: 13px;
+    transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
   }
+  .bottom-tabs button:hover { color: #fff; background: rgb(255 255 255 / 0.06); }
   .bottom-tabs button.on {
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    background: rgb(16 185 129 / 0.22);
+    color: #ecfdf5;
+    border: 1px solid rgb(52 211 153 / 0.38);
     font-weight: 600;
   }
+
   .fav-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 14px;
   }
   .fav-card {
     text-align: left;
-    border-radius: 13px;
+    border-radius: 18px;
     overflow: hidden;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
-    transition: transform 200ms var(--ease-out), border-color var(--dur);
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(255 255 255 / 0.11);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms ease;
+    animation: stagger-float 400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: var(--delay, 80ms);
   }
   .fav-card:hover {
-    transform: translateY(-2px);
-    border-color: var(--md-primary);
+    transform: translateY(-3px);
+    border-color: rgb(110 231 183 / 0.55);
   }
   .fav-art {
     position: relative;
     aspect-ratio: 16 / 9;
-    background: var(--bg-2);
+    background: rgb(0 0 0 / 0.25);
   }
   .fav-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
   .fav-ch {
     position: absolute;
     right: 8px;
     top: 8px;
-    padding: 2px 7px;
-    border-radius: 7px;
+    padding: 2px 8px;
+    border-radius: 99px;
     font-size: 11px;
-    background: color-mix(in srgb, var(--md-surface) 84%, transparent);
+    background: rgb(10 20 16 / 0.72);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgb(255 255 255 / 0.14);
   }
   .fav-body {
-    padding: 9px 11px;
+    padding: 10px 13px 12px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
   }
   .col-list { display: flex; flex-direction: column; gap: 10px; }
   .col-item {
@@ -1377,54 +1591,54 @@
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
+    padding: 13px 16px;
+    border-radius: 16px;
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    animation: stagger-float 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: var(--delay, 80ms);
   }
   .sync-pill {
-    padding: 4px 10px;
-    border-radius: 8px;
-    background: var(--md-primary-container);
-    color: var(--md-on-primary-container);
+    padding: 4px 11px;
+    border-radius: 99px;
+    background: rgb(16 185 129 / 0.2);
+    color: #a7f3d0;
+    border: 1px solid rgb(52 211 153 / 0.32);
     font-weight: 600;
   }
   .empty-mini {
     text-align: center;
-    padding: 28px;
+    padding: 32px;
     color: var(--fg-3);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
   }
 
-  /* ---------- 头像与安全弹窗 ---------- */
+  /* ==================== 头像与安全弹窗 ==================== */
   .modal-mask {
     position: fixed;
     inset: 0;
-    z-index: 90;
-    background: rgb(0 0 0 / 0.62);
-    backdrop-filter: blur(6px);
+    z-index: 95;
+    background: rgb(0 0 0 / 0.52);
+    backdrop-filter: blur(10px);
     display: grid;
     place-items: center;
     padding: 18px;
   }
   .modal-box {
+    position: relative;
     width: min(540px, 100%);
     max-height: 86vh;
     overflow-y: auto;
-    padding: 20px 22px;
-    border-radius: 22px;
-    background: color-mix(in srgb, var(--bg-1) 84%, rgb(14 25 20 / 0.85));
-    backdrop-filter: blur(24px) saturate(150%);
-    border: 1px solid rgb(255 255 255 / 0.13);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.15), 0 26px 64px -16px rgb(0 0 0 / 0.68);
-    animation: modal-curtain 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  @keyframes modal-curtain {
-    from { opacity: 0; filter: blur(6px); transform: translateY(10px) scale(0.96); }
-    to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
+    padding: 22px 24px;
+    border-radius: 26px;
+    background: linear-gradient(155deg, rgb(22 38 31 / 0.9), rgb(11 21 17 / 0.94));
+    backdrop-filter: blur(28px) saturate(160%);
+    border: 1px solid rgb(255 255 255 / 0.16);
+    box-shadow: inset 0 1.5px 0 rgb(255 255 255 / 0.2), 0 28px 68px -16px rgb(0 0 0 / 0.72);
+    animation: curtain-unfold 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
   .modal-head {
     display: flex;
@@ -1438,10 +1652,10 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--md-primary);
+    padding: 11px 14px;
+    border-radius: 16px;
+    background: rgb(16 185 129 / 0.14);
+    border: 1px solid rgb(52 211 153 / 0.42);
     text-align: left;
   }
   .steam-av-option div { display: flex; flex-direction: column; gap: 2px; }
@@ -1450,47 +1664,48 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    padding: 11px;
-    border-radius: 12px;
-    border: 1px dashed var(--line-strong);
+    padding: 12px;
+    border-radius: 16px;
+    border: 1px dashed rgb(255 255 255 / 0.22);
+    background: rgb(255 255 255 / 0.03);
     color: var(--fg-2);
     cursor: pointer;
     font-size: 12.5px;
+    transition: all 160ms ease;
   }
-  .upload-av-btn:hover { border-color: var(--md-primary); color: var(--md-primary); }
+  .upload-av-btn:hover { border-color: #6ee7b7; color: #a7f3d0; background: rgb(16 185 129 / 0.1); }
   .preset-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    gap: 9px;
   }
   .preset-item {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 5px;
-    padding: 11px 6px;
-    border-radius: 14px;
-    background: rgb(255 255 255 / 0.03);
-    border: 1px solid rgb(255 255 255 / 0.07);
+    padding: 12px 6px;
+    border-radius: 16px;
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(255 255 255 / 0.09);
     text-align: center;
     transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, background 160ms ease;
-    animation: preset-rise 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: stagger-float 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
     animation-delay: var(--stagger, 0ms);
   }
-  .preset-item:hover { border-color: rgb(255 255 255 / 0.22); transform: translateY(-2px); }
-  @keyframes preset-rise {
-    from { opacity: 0; transform: translateY(6px) scale(0.94); }
-    to { opacity: 1; transform: translateY(0) scale(1); }
-  }
+  .preset-item:hover { border-color: rgb(255 255 255 / 0.25); transform: translateY(-2px); }
   .preset-item.selected {
-    border-color: var(--md-primary);
-    background: color-mix(in srgb, var(--md-primary-container) 35%, var(--bg));
+    border-color: #34d399;
+    background: rgb(16 185 129 / 0.2);
   }
   .preset-item b { font-size: 12px; }
   .preset-item span { font-size: 10.5px; }
 
   @media (max-width: 960px) {
-    .auth-grid, .xhh-mid-grid { grid-template-columns: 1fr; }
+    .acc-scroll { padding: 16px 16px 36px; }
+    .auth-grid { grid-template-columns: 1fr; }
+    .xhh-top-row { flex-wrap: wrap; }
+    .privacy-floating-popover { right: auto; left: 0; width: min(350px, 88vw); transform-origin: top left; }
     .preset-grid { grid-template-columns: repeat(2, 1fr); }
   }
 </style>

@@ -11,23 +11,19 @@
   import House from '@lucide/svelte/icons/house';
   import Puzzle from '@lucide/svelte/icons/puzzle';
   import Compass from '@lucide/svelte/icons/compass';
-  import Download from '@lucide/svelte/icons/download';
-  import Plug from '@lucide/svelte/icons/plug';
   import Server from '@lucide/svelte/icons/server';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import Cog from '@lucide/svelte/icons/settings';
   import UserRound from '@lucide/svelte/icons/user-round';
   import Toggle from './Toggle.svelte';
   import FriendServers from './FriendServers.svelte';
+  import DownloadsPopover from './DownloadsPopover.svelte';
   import CommunityAvatar from './CommunityAvatar.svelte';
   import WallpaperQuickSwitch from './WallpaperQuickSwitch.svelte';
   import { app } from '../stores/app.svelte';
   import { communityAccount } from '../stores/community-account.svelte';
-  import { steam, loadSteamProfile } from '../stores/steam.svelte';
+  import { loadSteamProfile } from '../stores/steam.svelte';
   import { theme } from '../theme/theme.svelte';
-  import { downloads } from '../stores/downloads.svelte';
-  import { left } from '../stores/transfer.svelte';
-  import { reduceMotion } from '../motion';
   import { sfx } from '../sound/sfx.svelte';
   import type { Route } from '../types';
 
@@ -63,31 +59,18 @@
   type Item = { id: Route; label: string; title?: string; icon: typeof House; match?: Route[] };
   const items: Item[] = [
     { id: 'home', label: '主页', icon: House },
-    { id: 'mods', label: 'Mod', icon: Puzzle },
-    { id: 'workshop', label: '发现', title: '发现 · 地图社区、创意工坊、B站、GameMaps 与网页', icon: Compass, match: ['community', 'workshop', 'bilibili', 'gamemaps', 'browser'] },
-    { id: 'downloads', label: '下载', icon: Download },
-    { id: 'plugins', label: 'DLL 模组', icon: Plug },
+    { id: 'mods', label: 'Mod', title: 'Mod · VPK 模组方案与本机 DLL 模组管理', icon: Puzzle, match: ['mods', 'plugins'] },
+    { id: 'workshop', label: '发现', title: '发现 · 地图社区、创意工坊、DLL 模组库、B站、GameMaps 与网页', icon: Compass, match: ['community', 'workshop', 'discover-dll', 'bilibili', 'gamemaps', 'browser'] },
     { id: 'servers', label: '服务器', icon: Server },
   ];
 
   const isOn = (it: Item) => (it.match ?? [it.id]).includes(app.route);
   function go(it: Item) {
     if (isOn(it)) return;
-    app.route = it.id === 'workshop' ? app.discoverRoute : it.id;
+    if (it.id === 'workshop') app.route = app.discoverRoute;
+    else if (it.id === 'mods') app.route = app.modSubTab === 'dll' ? 'plugins' : 'mods';
+    else app.route = it.id;
   }
-
-  // 下载完成：图标弹一下
-  let dlIcon = $state<HTMLSpanElement>();
-  let lastPulse = downloads.pulse;
-  $effect(() => {
-    const p = downloads.pulse;
-    if (p === lastPulse) return;
-    lastPulse = p;
-    if (dlIcon && !reduceMotion()) dlIcon.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.25)' }, { transform: 'scale(1)' }], { duration: 360, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' });
-  });
-  const R = 7, C = 2 * Math.PI * R;
-  const ring = $derived(downloads.overall ?? 0);
-  const busyTitle = $derived(downloads.busy ? `下载 · ${downloads.busy} 个进行中${downloads.overall !== null ? ` · ${Math.floor(downloads.overall * 100)}%` : ''}${downloads.eta !== null && !downloads.waiting ? ` · ${left(downloads.eta)}` : ''}` : downloads.unseen ? `下载 · ${downloads.unseen} 个新完成` : '下载');
 </script>
 
 <svelte:window onclick={() => (soundOpen = false)} />
@@ -107,24 +90,10 @@
   <nav class="tabs" aria-label="主导航">
     {#each items as it (it.id)}
       {@const on = isOn(it)}
-      {#if it.id === 'downloads'}
-        <button class:on class="tab dl" class:busy={downloads.busy > 0} data-rail="downloads" data-sfx="tab" onclick={() => go(it)} title={busyTitle} aria-label={busyTitle} aria-current={on ? 'page' : undefined}>
-          <span class="ic" bind:this={dlIcon}>
-            {#if downloads.busy}
-              <svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
-                <circle cx="9" cy="9" r={R} class="track" />
-                <circle cx="9" cy="9" r={R} class="fill" class:indet={downloads.overall === null} stroke-dasharray={C} stroke-dashoffset={downloads.overall === null ? C * 0.75 : C * (1 - ring)} />
-              </svg>
-            {:else}<Download size={16} strokeWidth={1.8} />{/if}
-          </span>
-          {it.label}{#if downloads.busy}<i class="count mono">{downloads.busy}</i>{:else if downloads.unseen}<i class="dot"></i>{/if}
-        </button>
-      {:else}
-        <button class:on class="tab" data-sfx="tab" onclick={() => go(it)} title={it.title ?? it.label} aria-current={on ? 'page' : undefined}>
-          <it.icon size={16} strokeWidth={1.8} />{it.label}
-          {#if it.id === 'plugins' && app.dllUpdates.length}<i class="dot" title="{app.dllUpdates.length} 项可以更新"></i>{/if}
-        </button>
-      {/if}
+      <button class:on class="tab" data-sfx="tab" onclick={() => go(it)} title={it.title ?? it.label} aria-current={on ? 'page' : undefined}>
+        <it.icon size={16} strokeWidth={1.8} />{it.label}
+        {#if it.id === 'mods' && app.dllUpdates.length}<i class="dot" title="{app.dllUpdates.length} 项 DLL 模组可以更新"></i>{/if}
+      </button>
     {/each}
   </nav>
 
@@ -145,6 +114,7 @@
       <span class="acc-name">{accName}</span>
       {#if accUser}<i class="acc-lv mono">Lv.{accUser.trust_level}</i>{/if}
     </button>
+    <DownloadsPopover />
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
     <WallpaperQuickSwitch />
     <button class="tb" class:on={app.agentOpen} title="茶茶（Ctrl+K）" aria-label="茶茶" data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)}><Sparkles size={15} /></button>
@@ -184,15 +154,16 @@
     height: 46px;
     flex: none;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    /* 使用 max-content 保底防止右侧账号胶囊与工具栏反压遮挡中间导航栏「服务器」按钮 */
+    grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
     align-items: center;
-    gap: 12px;
-    padding: 0 0 0 6px;
+    gap: 14px;
+    padding: 0 2px 0 6px;
     position: relative;
-    z-index: 20;
+    z-index: 30;
   }
   header.photo { --bar-ink: white; --bar-halo: rgb(0 0 0 / .8); }
-  .side { display: flex; align-items: center; gap: 8px; min-width: 0; height: 100%; }
+  .side { display: flex; align-items: center; gap: 8px; min-width: max-content; height: 100%; }
   .side.right { justify-content: flex-end; gap: 6px; }
   .word { font-size: 14px; font-weight: 700; letter-spacing: 0.02em; color: var(--bar-ink); white-space: nowrap; text-shadow: 0 1px 3px var(--bar-halo); }
 
@@ -215,14 +186,7 @@
   .tab:active { transform: scale(0.96); }
   .tab.on { color: var(--md-on-secondary-container); background: var(--md-secondary-container); font-weight: 600; }
 
-  /* 下载：进行中图标换成进度环，后面跟数量 */
-  .ic { display: grid; place-items: center; width: 16px; height: 16px; }
-  .ring { width: 16px; height: 16px; transform: rotate(-90deg); }
-  .ring circle { fill: none; stroke-width: 2; }
-  .ring .track { stroke: var(--line-strong); }
-  .ring .fill { stroke: var(--md-primary); stroke-linecap: round; transition: stroke-dashoffset 400ms var(--ease-out); }
-  .ring .fill.indet { transform-origin: 9px 9px; animation: spin 1.1s linear infinite; }
-  .count { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--md-primary); color: var(--md-on-primary); font-size: 10px; line-height: 16px; font-style: normal; text-align: center; }
+  /* 菜单更新小圆点 */
   .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--md-primary); animation: rise 240ms var(--ease-out); }
 
   /* 游戏运行时，标志旁边多一个小胶囊 */
@@ -231,24 +195,26 @@
   @keyframes beat { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
   /* 右侧工具和窗口按钮同一种样式：不加底，只在悬停时出底色；中间一道细线隔开 */
-  .tools { display: flex; align-items: center; gap: 3px; padding-right: 6px; margin-right: 2px; border-right: 1px solid color-mix(in srgb, var(--md-on-surface) 18%, transparent); }
+  .tools { display: flex; align-items: center; gap: 3px; padding-right: 6px; margin-right: 2px; border-right: 1px solid color-mix(in srgb, var(--md-on-surface) 18%, transparent); flex: none; }
   .acc-pill {
-    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px 0 5px;
-    border-radius: 15px; background: color-mix(in srgb, var(--md-surface) 66%, transparent);
-    border: 1px solid var(--island-line); color: var(--fg); font-size: 12.5px; max-width: 190px;
+    display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px 0 5px;
+    border-radius: 15px; background: color-mix(in srgb, var(--md-surface) 58%, rgb(16 32 24 / 0.45));
+    backdrop-filter: blur(14px);
+    border: 1px solid rgb(255 255 255 / 0.12); color: var(--fg); font-size: 12.5px; max-width: 168px; flex: none;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
     transition: background var(--dur), border-color var(--dur), transform 150ms var(--ease-out);
   }
-  .acc-pill:hover { background: var(--bg-2); border-color: var(--line-strong); }
-  .acc-pill.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); border-color: color-mix(in srgb, var(--md-primary) 45%, transparent); font-weight: 600; }
-  .acc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .guest-ic {
-    width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center;
-    background: color-mix(in srgb, var(--md-primary-container) 55%, rgb(255 255 255 / 0.06));
-    color: var(--md-primary); flex: none;
+  .acc-pill:hover { background: color-mix(in srgb, var(--bg-2) 76%, transparent); border-color: rgb(255 255 255 / 0.22); }
+  .acc-pill.on {
+    background: color-mix(in srgb, #10b981 20%, rgb(14 30 23 / 0.72));
+    color: #ecfdf5;
+    border-color: rgb(52 211 153 / 0.48);
+    font-weight: 600;
   }
+  .acc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 86px; }
   .acc-lv {
     height: 18px; padding: 0 6px; border-radius: 9px; font-style: normal; font-size: 10.5px; line-height: 18px;
-    background: color-mix(in srgb, var(--md-primary-container) 85%, transparent); color: var(--md-on-primary-container); flex: none;
+    background: rgb(16 185 129 / 0.22); color: #6ee7b7; border: 1px solid rgb(52 211 153 / 0.32); flex: none;
   }
   .tb :global(svg) { filter: drop-shadow(0 1px 2px var(--bar-halo)); }
   .sound { position: relative; display: grid; place-items: center; }
@@ -270,13 +236,17 @@
   /* 关闭沿用 Windows 的红色，用户一眼就认得 */
   .win .close:hover { background: #c42b1c; color: #fff; }
 
-  /* 窗口窄（最小 1080）时正中放不下导航：左右两栏按内容取宽，导航在剩下的空间里居中，不压到右侧工具；
-     游戏运行中的胶囊出现时，再把 Matcha 字样让出来 */
-  @media (max-width: 1240px) {
-    header { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .guest-ic {
+    width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center;
+    background: rgb(16 185 129 / 0.2); color: #6ee7b7; flex: none;
+  }
+  /* 窗口较窄时自动收缩主导航内边距，绝不与右侧账号栏互相挤压 */
+  @media (max-width: 1360px) {
+    header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; }
     .tabs { justify-self: center; }
+    .tab { padding: 0 10px 0 9px; font-size: 12.5px; }
     header:has(.run) .word { display: none; }
   }
 
-  @media (prefers-reduced-motion: reduce) { .ring .fill.indet, .live { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .live { animation: none; } }
 </style>
