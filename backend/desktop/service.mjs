@@ -123,7 +123,8 @@ export class DesktopService extends EventEmitter {
     this.platformLifecycle = new PlatformLifecycle({ dataDir: this.dataDir, readOnly: this.externalPlatforms,
       inspectGame: root => this.core.inspectGame(root), fetch: options.platformFetch, beforeWrite: options.platformBeforeWrite });
     this.externalPlatforms.managed = this.platformLifecycle;
-    this.serverManager = new ServerManager({ dataDir: this.dataDir, query: options.queryServer, readFriends: options.readFriends });
+    this.serverManager = new ServerManager({ dataDir: this.dataDir, query: options.queryServer, readFriends: options.readFriends,
+      emit: event => this.emit('event', event) });
     this.serverCommands = serverCommands(this.serverManager, () => this.emit('event', { type: 'servers_changed' }));
     this.quickTest = new QuickTest({ manager: this.modManager, core: this.core, dataDir: this.dataDir });
     this.distRoot = options.distRoot ?? path.join(projectRoot, 'native/build-x86/dist');

@@ -13,6 +13,18 @@ export interface ServerDiscoverySnapshot {
   refreshedAt: string;
 }
 
+export interface ServerDiscoverProgressEvent {
+  type: 'servers_discover_progress';
+  runId: number;
+  phase: 'start' | 'batch' | 'done';
+  upserts?: DiscoveredServer[];
+  favorites?: DiscoveredServer[];
+  history?: DiscoveredServer[];
+  probedCount: number;
+  probeTotal: number;
+  onlineCount: number;
+}
+
 export const serverApi = {
   discover: (force = false) => call<ServerDiscoverySnapshot>('discover-servers', { force }),
   inspect: (address: string, connectAddr?: string) =>

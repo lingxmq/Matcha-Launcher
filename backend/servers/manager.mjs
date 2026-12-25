@@ -28,11 +28,11 @@ function serverLayout(value) {
 }
 
 export class ServerManager {
-  constructor({ dataDir, query = queryServer, readFriends }) {
+  constructor({ dataDir, query = queryServer, readFriends, emit }) {
     this.file = path.join(dataDir, 'servers.json');
     this.probe = query;
     this.friends = new FriendServers(row => this.slot(() => this.probe(row)), readFriends);
-    this.discovery = new ServerDiscovery(async () => { await this.ready; return this.entries; });
+    this.discovery = new ServerDiscovery(async () => { await this.ready; return this.entries; }, emit);
     this.entries = [];
     this.layout = { groups: [], loose: [] };
     this.cache = new Map();
@@ -210,7 +210,8 @@ export class ServerManager {
   }
   async inspectAddress(address, connectAddr) {
     const { addr } = parseServerAddress(address);
-    const observed = await this.slot(() => this.probe({ addr }, { socketTimeout: 1800, attemptTimeout: 3600 }));
+    // Fast interactive lane: do not block single-server A2S_PLAYER inspection behind background saved/friend refreshes
+    const observed = await this.probe({ addr }, { socketTimeout: 1400, attemptTimeout: 2800 });
     return {
       addr,
       connectAddr: observed.connectAddr ?? connectAddr ?? addr,

@@ -370,6 +370,7 @@ export interface DiscoveredServer {
   vac: boolean;
   password: boolean;
   responded: boolean;
+  isCustom?: boolean;
   lastPlayed?: number;
   steamFavorite?: boolean;
 }

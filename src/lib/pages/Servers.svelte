@@ -39,8 +39,13 @@
   import type { MenuItem, MenuState } from '../components/menu';
   import LaunchMode from '../components/LaunchMode.svelte';
   import { app, LOOSE } from '../stores/app.svelte';
-  import { serverApi, type FriendServer, type ServerDiscoverySnapshot } from '../api/servers';
-  import { errorText } from '../api/bridge';
+  import {
+    serverApi,
+    type FriendServer,
+    type ServerDiscoverProgressEvent,
+    type ServerDiscoverySnapshot,
+  } from '../api/servers';
+  import { errorText, onBridgeEvent } from '../api/bridge';
   import type {
     DiscoveredServer,
     Server,
@@ -137,6 +142,9 @@
       sortField = field;
       sortDir = field === 'players' || field === 'recent' ? 'desc' : 'asc';
     }
+    if (streaming) {
+      reanchorStreamingOrder();
+    }
   }
 
   function toggleTagChip(tag: string) {
@@ -152,23 +160,142 @@
     }
   }
 
-  // ---------- 实时数据抓取状态 ----------
+  // ---------- 实时流式数据抓取状态（120ms 微批刷出 + 扫描期防跳行 + 完成后汇总刷新） ----------
   let discovery = $state<ServerDiscoverySnapshot | null>(null);
   let discovering = $state(false);
+  let streaming = $state(false);
   let discoverErr = $state('');
+  let scanProgress = $state<{ probed: number; probeTotal: number; online: number }>({
+    probed: 0,
+    probeTotal: 0,
+    online: 0,
+  });
+  let activeRunId = 0;
+  // 利用 JS Map 原生保留首次插入顺序的特性：已上屏服务器原地刷新延迟/人数不跳行，新到达服务器顺滑往后追加
+  const streamInternetMap = new Map<string, DiscoveredServer>();
+  const streamFavMap = new Map<string, DiscoveredServer>();
+
   let friendRows = $state<FriendServer[]>([]);
   let friendsLoading = $state(false);
   let starringAddr = $state('');
+
+  function reanchorStreamingOrder() {
+    if (!discovery || !streamInternetMap.size) return;
+    const sortedRows = [...streamInternetMap.values()]
+      .map(fromDiscovered)
+      .sort(compareUnifiedRows);
+    const byKey = new Map<string, DiscoveredServer>();
+    for (const item of streamInternetMap.values()) {
+      byKey.set(`${item.connectAddr}|${item.addr}`, item);
+    }
+    streamInternetMap.clear();
+    for (const r of sortedRows) {
+      const orig = byKey.get(r.key);
+      if (orig) streamInternetMap.set(orig.connectAddr || orig.addr, orig);
+    }
+    const nextInternet = [...streamInternetMap.values()];
+    discovery = {
+      ...discovery,
+      internet: nextInternet,
+      custom: nextInternet.filter((s) => s.isCustom),
+    };
+  }
+
+  function handleDiscoverProgress(ev: ServerDiscoverProgressEvent) {
+    if (ev.phase === 'start') {
+      activeRunId = ev.runId;
+      streaming = true;
+      discovering = true;
+      discoverErr = '';
+      scanProgress = { probed: 0, probeTotal: 0, online: 0 };
+      streamInternetMap.clear();
+      streamFavMap.clear();
+      discovery = {
+        internet: [],
+        custom: [],
+        favorites: [],
+        history: [],
+        scannedCount: 0,
+        onlineCount: 0,
+        refreshedAt: new Date().toISOString(),
+      };
+      return;
+    }
+
+    if (activeRunId && ev.runId !== activeRunId) return;
+    activeRunId = ev.runId;
+
+    if (ev.phase === 'batch') {
+      streaming = true;
+      scanProgress = {
+        probed: ev.probedCount ?? 0,
+        probeTotal: ev.probeTotal ?? 0,
+        online: ev.onlineCount ?? 0,
+      };
+
+      for (const srv of ev.upserts ?? []) {
+        const k = srv.connectAddr || srv.addr;
+        streamInternetMap.set(k, srv);
+        if (
+          activeInspectRow &&
+          (activeInspectRow.connectAddr === srv.connectAddr || activeInspectRow.addr === srv.addr)
+        ) {
+          activeInspectRow = fromDiscovered(srv);
+        }
+      }
+
+      if (ev.favorites) {
+        for (const fav of ev.favorites) {
+          streamFavMap.set(fav.connectAddr || fav.addr, fav);
+        }
+      }
+
+      const nextInternet = [...streamInternetMap.values()];
+      const nextCustom = nextInternet.filter((s) => s.isCustom);
+      const nextFavorites = ev.favorites ? [...streamFavMap.values()] : (discovery?.favorites ?? []);
+      const nextHistory = ev.history ?? (discovery?.history ?? []);
+
+      discovery = {
+        internet: nextInternet,
+        custom: nextCustom,
+        favorites: nextFavorites,
+        history: nextHistory,
+        scannedCount: Math.max(nextInternet.length, ev.probeTotal ?? 0),
+        onlineCount: nextInternet.length,
+        refreshedAt: new Date().toISOString(),
+      };
+      return;
+    }
+
+    if (ev.phase === 'done') {
+      scanProgress = {
+        probed: ev.probedCount ?? scanProgress.probed,
+        probeTotal: ev.probeTotal ?? scanProgress.probeTotal,
+        online: ev.onlineCount ?? scanProgress.online,
+      };
+    }
+  }
 
   async function refreshDiscovery(force = false) {
     if (discovering) return;
     discovering = true;
     discoverErr = '';
     try {
-      discovery = await serverApi.discover(force);
+      const finalSnap = await serverApi.discover(force);
+      // 全部探测完成：切换 streaming = false 触发全局最终汇总排序刷新
+      streaming = false;
+      discovery = finalSnap;
+      if (activeInspectRow) {
+        const hit = finalSnap.internet.find(
+          (it) => it.connectAddr === activeInspectRow?.connectAddr || it.addr === activeInspectRow?.addr,
+        );
+        if (hit) activeInspectRow = fromDiscovered(hit);
+      }
     } catch (e) {
+      streaming = false;
       discoverErr = errorText(e);
     } finally {
+      streaming = false;
       discovering = false;
     }
   }
@@ -191,48 +318,55 @@
     }
   }
 
-  // ---------- 右侧悬浮「服务器与在线玩家详细状态」抽屉 ----------
+  // ---------- 右侧悬浮「服务器与在线玩家详细状态」抽屉（独立快速通道，流式扫描途中随时可点） ----------
   let activeInspectRow = $state<UnifiedRow | null>(null);
   let inspection = $state<ServerInspection | null>(null);
   let inspecting = $state(false);
+  let inspectSeq = 0;
   let watchLive = $state(false);
   let playerSortField = $state<'score' | 'seconds' | 'name'>('score');
   let playerSortDir = $state<SortDir>('desc');
 
   async function inspectRow(row: UnifiedRow, keepDrawer = false) {
+    if (keepDrawer && inspecting) return;
+    const seq = ++inspectSeq;
     if (!keepDrawer) {
       activeInspectRow = row;
       inspection = null;
     }
-    if (inspecting) return;
     inspecting = true;
     try {
       const res = await serverApi.inspect(row.addr, row.connectAddr);
+      if (seq !== inspectSeq) return;
       inspection = {
         ...res,
         name: res.status === 'online' && res.name ? res.name : row.name,
         gameDesc: res.status === 'online' && res.gameDesc ? res.gameDesc : row.gameDesc,
         map: res.status === 'online' && res.map ? res.map : row.map,
       };
-      // 把实时探测到的最新人数、延迟、标签同步回列表行快照
+      // 把实时探测到的最新人数、延迟、标签同步回列表行快照（保持原地更新不跳行）
       if (res.status === 'online' && discovery) {
-        const patchList = (arr: DiscoveredServer[]) =>
-          arr.map((it) =>
-            it.addr === row.addr || it.connectAddr === row.connectAddr
-              ? {
-                  ...it,
-                  name: res.name || it.name,
-                  gameDesc: res.gameDesc || it.gameDesc,
-                  map: res.map || it.map,
-                  players: res.players ?? it.players,
-                  maxPlayers: res.maxPlayers ?? it.maxPlayers,
-                  bots: res.bots ?? it.bots,
-                  ping: res.ping ?? it.ping,
-                  tags: res.tags?.length ? res.tags : it.tags,
-                  responded: true,
-                }
-              : it,
-          );
+        const patchOne = (it: DiscoveredServer): DiscoveredServer =>
+          it.addr === row.addr || it.connectAddr === row.connectAddr
+            ? {
+                ...it,
+                name: res.name || it.name,
+                gameDesc: res.gameDesc || it.gameDesc,
+                map: res.map || it.map,
+                players: res.players ?? it.players,
+                maxPlayers: res.maxPlayers ?? it.maxPlayers,
+                bots: res.bots ?? it.bots,
+                ping: res.ping ?? it.ping,
+                tags: res.tags?.length ? res.tags : it.tags,
+                responded: true,
+              }
+            : it;
+        for (const [k, v] of streamInternetMap.entries()) {
+          if (v.addr === row.addr || v.connectAddr === row.connectAddr) {
+            streamInternetMap.set(k, patchOne(v));
+          }
+        }
+        const patchList = (arr: DiscoveredServer[]) => arr.map(patchOne);
         discovery = {
           ...discovery,
           internet: patchList(discovery.internet),
@@ -242,6 +376,7 @@
         };
       }
     } catch (e) {
+      if (seq !== inspectSeq) return;
       inspection = {
         addr: row.addr,
         connectAddr: row.connectAddr,
@@ -263,7 +398,7 @@
         playerList: null,
       };
     } finally {
-      inspecting = false;
+      if (seq === inspectSeq) inspecting = false;
     }
   }
 
@@ -463,43 +598,66 @@
     return kw.split(/\s+/).every((part) => haystack.includes(part));
   }
 
+  function compareUnifiedRows(a: UnifiedRow, b: UnifiedRow): number {
+    const mult = sortDir === 'asc' ? 1 : -1;
+    // 未响应离线节点始终垫底，不干扰有效排序
+    if (a.responded !== b.responded) return Number(b.responded) - Number(a.responded);
+
+    if (sortField === 'players') {
+      const diff = (a.players - b.players) * mult;
+      if (diff !== 0) return diff;
+      return (a.ping ?? 9999) - (b.ping ?? 9999);
+    }
+    if (sortField === 'ping') {
+      const aHas = a.ping !== null;
+      const bHas = b.ping !== null;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      const diff = ((a.ping ?? 9999) - (b.ping ?? 9999)) * mult;
+      if (diff !== 0) return diff;
+      return b.players - a.players;
+    }
+    if (sortField === 'recent') {
+      const diff = ((a.lastPlayed ?? 0) - (b.lastPlayed ?? 0)) * mult;
+      if (diff !== 0) return diff;
+      return b.players - a.players;
+    }
+    if (sortField === 'game') {
+      return mult * a.gameDesc.localeCompare(b.gameDesc, 'zh') || b.players - a.players;
+    }
+    if (sortField === 'map') {
+      const am = a.campName || a.map;
+      const bm = b.campName || b.map;
+      return mult * am.localeCompare(bm, 'zh') || b.players - a.players;
+    }
+    return mult * a.name.localeCompare(b.name, 'zh') || (a.ping ?? 9999) - (b.ping ?? 9999);
+  }
+
+  const isStreamingTab = $derived(
+    streaming && (browserTab === 'internet' || browserTab === 'custom' || browserTab === 'favorites'),
+  );
+
   const unifiedSortedRows = $derived.by((): UnifiedRow[] => {
     const filtered = rawTabPool.filter(matchRow);
-    const mult = sortDir === 'asc' ? 1 : -1;
+    // 流式扫描途中锁定已上屏行顺序（仅把未响应离线行置底），杜绝鼠标瞄准点击时列表乱跳；扫描完成瞬间自动全局汇总排序
+    if (isStreamingTab) {
+      const online: UnifiedRow[] = [];
+      const offline: UnifiedRow[] = [];
+      for (const r of filtered) {
+        if (r.responded) online.push(r);
+        else offline.push(r);
+      }
+      return online.length === filtered.length ? filtered : [...online, ...offline];
+    }
+    return [...filtered].sort(compareUnifiedRows);
+  });
 
-    return [...filtered].sort((a, b) => {
-      // 未响应离线节点始终垫底，不干扰有效排序
-      if (a.responded !== b.responded) return Number(b.responded) - Number(a.responded);
-
-      if (sortField === 'players') {
-        const diff = (a.players - b.players) * mult;
-        if (diff !== 0) return diff;
-        return (a.ping ?? 9999) - (b.ping ?? 9999);
-      }
-      if (sortField === 'ping') {
-        // 无实测延迟的排在有实测延迟后面
-        const aHas = a.ping !== null;
-        const bHas = b.ping !== null;
-        if (aHas !== bHas) return aHas ? -1 : 1;
-        const diff = ((a.ping ?? 9999) - (b.ping ?? 9999)) * mult;
-        if (diff !== 0) return diff;
-        return b.players - a.players;
-      }
-      if (sortField === 'recent') {
-        const diff = ((a.lastPlayed ?? 0) - (b.lastPlayed ?? 0)) * mult;
-        if (diff !== 0) return diff;
-        return b.players - a.players;
-      }
-      if (sortField === 'game') {
-        return mult * a.gameDesc.localeCompare(b.gameDesc, 'zh') || b.players - a.players;
-      }
-      if (sortField === 'map') {
-        const am = a.campName || a.map;
-        const bm = b.campName || b.map;
-        return mult * am.localeCompare(bm, 'zh') || b.players - a.players;
-      }
-      return mult * a.name.localeCompare(b.name, 'zh') || (a.ping ?? 9999) - (b.ping ?? 9999);
-    });
+  const scanProgressPct = $derived.by((): number => {
+    if (!streaming) return 0;
+    if (scanProgress.probeTotal > 0) {
+      return Math.min(96, Math.max(8, Math.round((scanProgress.probed / scanProgress.probeTotal) * 100)));
+    }
+    if (onlineTotal > 0) return Math.min(60, Math.max(10, Math.round((onlineTotal / 1100) * 60)));
+    return 8;
   });
 
   const visibleRows = $derived(unifiedSortedRows.slice(0, renderLimit));
@@ -760,6 +918,11 @@
   }
 
   onMount(() => {
+    const offProgress = onBridgeEvent((event) => {
+      if (event.type === 'servers_discover_progress') {
+        handleDiscoverProgress(event as ServerDiscoverProgressEvent);
+      }
+    });
     void refreshDiscovery(false);
     void refreshFriends();
     void app.refreshServers();
@@ -767,7 +930,10 @@
       if (document.visibilityState !== 'visible') return;
       if (autoRefresh) handleRefreshCurrent();
     }, 30000);
-    return () => clearInterval(timer);
+    return () => {
+      offProgress();
+      clearInterval(timer);
+    };
   });
 </script>
 
@@ -808,8 +974,10 @@
     <div class="top-right-ops">
       <span class="emerald-status" class:scanning={discovering || app.serversRefreshing}>
         <i class="breath"></i>
-        {#if discovering || app.serversRefreshing}
-          正在同步服务器目录…
+        {#if streaming && onlineTotal > 0}
+          实时刷出 {onlineTotal} 台 · 测速 {scanProgress.probed}/{scanProgress.probeTotal || '…'} · {activePlayersTotal} 人
+        {:else if discovering || app.serversRefreshing}
+          正在发起原生服务器扫描…
         {:else}
           {onlineTotal} 台在线 · {activePlayersTotal} 名玩家
         {/if}
@@ -936,9 +1104,18 @@
         <button type="button" class="reset-link" onclick={resetAllFilters}>重置全部筛选</button>
       {/if}
       <span class="match-count mono">
-        显示 {visibleRows.length} / 匹配 {unifiedSortedRows.length} 台（总池 {rawTabPool.length}）
+        {#if isStreamingTab}
+          实时刷出中（防跳行锁定，扫完自动汇总排序） · 显示 {visibleRows.length} / {unifiedSortedRows.length} 台
+        {:else}
+          显示 {visibleRows.length} / 匹配 {unifiedSortedRows.length} 台（总池 {rawTabPool.length}）
+        {/if}
       </span>
     </div>
+    {#if streaming}
+      <div class="stream-track" aria-hidden="true">
+        <i class="stream-fill" style:width={`${scanProgressPct}%`}></i>
+      </div>
+    {/if}
   </div>
 
   <!-- 主体区：左侧（仅在「我的合集」显示分组侧栏） + 纯无图高帧率列表 + 右侧实时玩家详情悬浮抽屉 -->
@@ -988,17 +1165,19 @@
           <p>{discoverErr}</p>
           <button class="btn tonal" onclick={() => refreshDiscovery(true)}>重新连接</button>
         </div>
-      {:else if discovering && !discovery && browserTab !== 'collections'}
+      {:else if discovering && !rawTabPool.length && browserTab !== 'collections' && browserTab !== 'friends'}
         <div class="empty-state">
           <span class="orb"><ServerIcon size={24} /></span>
-          <h3>正在同步求生之路 2 原生服务器目录…</h3>
-          <p>并发拉取千台服务器与实测延迟，零图片渲染不卡顿</p>
+          <h3>正在实时连接求生之路 2 服务器…</h3>
+          <p>首屏低延迟服务器即将逐批刷出，扫描途中即可随时点看服内玩家或直连进服</p>
         </div>
       {:else if !unifiedSortedRows.length}
         <div class="empty-state">
           <span class="orb"><ServerIcon size={24} /></span>
           <h3>
-            {#if rawTabPool.length}
+            {#if discovering && browserTab !== 'collections' && browserTab !== 'friends'}
+              正在实时扫描符合筛选条件的服务器（已刷出 {rawTabPool.length} 台）…
+            {:else if rawTabPool.length}
               没有匹配当前搜索词或标签的服务器
             {:else if browserTab === 'collections'}
               {customGroup ? `合集「${customGroup.name}」还没有服务器` : '我的合集还没有保存服务器'}
@@ -1008,7 +1187,7 @@
               暂未读取到服务器列表
             {/if}
           </h3>
-          {#if rawTabPool.length}
+          {#if rawTabPool.length && !discovering}
             <button class="btn tonal" onclick={resetAllFilters}>清除筛选条件</button>
           {/if}
         </div>
@@ -1565,6 +1744,7 @@
 
   /* 双检索与快捷标签条 */
   .filter-island {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -1572,6 +1752,23 @@
     border-bottom: 1px solid var(--line-soft);
     background: color-mix(in srgb, var(--md-surface) 28%, transparent);
     flex: none;
+  }
+  .stream-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: rgb(52 211 153 / 0.12);
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .stream-fill {
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, #10b981, #6ee7b7, #fde68a);
+    box-shadow: 0 0 8px rgb(52 211 153 / 0.65);
+    transition: width 130ms linear;
   }
   .filter-row-1 {
     display: flex;
@@ -1817,6 +2014,11 @@
   .srv-table tbody tr {
     border-bottom: 1px solid rgb(255 255 255 / 0.045);
     cursor: pointer;
+    animation: srvRowIn 140ms ease-out;
+  }
+  @keyframes srvRowIn {
+    from { opacity: 0.35; }
+    to { opacity: 1; }
   }
   .srv-table tbody tr:hover {
     background: rgb(255 255 255 / 0.055);

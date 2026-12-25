@@ -251,11 +251,56 @@ async function readLocalSteamVdfServers() {
   return { favorites, history };
 }
 
+function isCustomServer(s) {
+  const gd = (s.gameDesc || '').trim();
+  if (gd && gd !== 'Left 4 Dead 2') return true;
+  if (s.maxPlayers > 8) return true;
+  const customTagRe = /anne|purecoop|gravity|rpg|100tick|128tick|60tick|multislot|spx|si\d|zonemod|confogl|promod|hunter|witch|tank|custom|mod/i;
+  return s.tags.some((t) => customTagRe.test(t));
+}
+
+function parseMasterItem(it) {
+  if (!it || it.status === false || !it.ip) return null;
+  const gPort = Number(it.port) || 27015;
+  const qPort = Number(it.query) || gPort;
+  const addr = `${it.ip}:${qPort}`;
+  const connectAddr = `${it.ip}:${gPort}`;
+  const name = cleanText(it.name, 120) || connectAddr;
+  const map = cleanText(it.map, 64);
+  const players = Math.max(0, Number(it.numplayers) || 0);
+  const maxPlayers = Math.max(0, Number(it.maxplayers) || 8);
+  const vac = it.secured !== false;
+  const password = Boolean(it.private);
+  const gameDesc = inferGameDesc(name, maxPlayers);
+  const { mode, modeId } = classifyMode([], gameDesc, name);
+  const tags = inferNativeTags({ name, maxPlayers, players, vac, modeId });
+  const row = {
+    addr,
+    connectAddr,
+    name,
+    gameDesc,
+    map,
+    mode,
+    modeId,
+    players,
+    maxPlayers,
+    bots: 0,
+    ping: null,
+    tags,
+    vac,
+    password,
+    responded: true,
+    isCustom: false,
+  };
+  row.isCustom = isCustomServer(row);
+  return row;
+}
+
 /**
  * Fetch 1,000+ active Left 4 Dead 2 (AppID 550) servers synced with Valve Master Server (CN 1000 + HK 100 + TW 100)
- * directly over HTTPS 443 (zero proxy required in Mainland China, zero SteamAPI_Init, zero Steam Cloud sync).
+ * incrementally: each shard invokes `onShard(rows, shardIndex)` the instant its HTTPS response arrives.
  */
-async function fetchMasterDirectoryPages() {
+async function streamMasterDirectoryPages(onShard) {
   const tasks = [
     ...[0, 100, 200, 300, 400, 500, 600, 700, 800, 900].map((off) =>
       `https://api.gamemonitoring.net/servers?game=550&country=CN&limit=100&offset=${off}`,
@@ -264,9 +309,11 @@ async function fetchMasterDirectoryPages() {
     'https://api.gamemonitoring.net/servers?game=550&country=TW&limit=100&offset=0',
   ];
 
-  const byConnect = new Map();
+  const seenConnect = new Set();
+  const fullMap = new Map();
+
   await Promise.allSettled(
-    tasks.map(async (url) => {
+    tasks.map(async (url, shardIdx) => {
       const res = await fetch(url, {
         headers: { accept: 'application/json', 'user-agent': 'Matcha/1.0.3' },
         signal: AbortSignal.timeout(4200),
@@ -276,147 +323,181 @@ async function fetchMasterDirectoryPages() {
       const items = payload?.response?.items;
       if (!Array.isArray(items)) return;
 
+      const shardRows = [];
       for (const it of items) {
-        if (!it || it.status === false || !it.ip) continue;
-        const gPort = Number(it.port) || 27015;
-        const qPort = Number(it.query) || gPort;
-        const addr = `${it.ip}:${qPort}`;
-        const connectAddr = `${it.ip}:${gPort}`;
-        if (byConnect.has(connectAddr)) continue;
-
-        const name = cleanText(it.name, 120) || connectAddr;
-        const map = cleanText(it.map, 64);
-        const players = Math.max(0, Number(it.numplayers) || 0);
-        const maxPlayers = Math.max(0, Number(it.maxplayers) || 8);
-        const vac = it.secured !== false;
-        const password = Boolean(it.private);
-        const gameDesc = inferGameDesc(name, maxPlayers);
-        const { mode, modeId } = classifyMode([], gameDesc, name);
-        const tags = inferNativeTags({ name, maxPlayers, players, vac, modeId });
-
-        byConnect.set(connectAddr, {
-          addr,
-          connectAddr,
-          name,
-          gameDesc,
-          map,
-          mode,
-          modeId,
-          players,
-          maxPlayers,
-          bots: 0,
-          ping: null,
-          tags,
-          vac,
-          password,
-          responded: true,
-        });
+        const row = parseMasterItem(it);
+        if (!row || seenConnect.has(row.connectAddr)) continue;
+        seenConnect.add(row.connectAddr);
+        fullMap.set(row.connectAddr, row);
+        shardRows.push(row);
+      }
+      // Within each arriving shard, surface populated active servers ahead of 0-player servers
+      shardRows.sort((a, b) => b.players - a.players);
+      if (shardRows.length) {
+        onShard?.(shardRows, shardIdx);
       }
     }),
   );
 
-  return byConnect;
+  return fullMap;
 }
 
-/** Probe up to ~600 endpoints concurrently over a single UDPv4 socket in ~1.2s for real local ping & native sv_tags. */
-async function probeUdpBatch(addresses, timeoutMs = 950) {
-  const results = new Map();
-  const targets = [];
-  for (const raw of addresses) {
-    try {
-      const ep = parseServerAddress(raw);
-      if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ep.host)) {
-        targets.push(ep);
-      }
-    } catch { /* skip non-IPv4 */ }
+/**
+ * Open a single UDPv4 socket at t=0ms that accepts incremental target enqueueing while directory pages arrive,
+ * firing `onResult(liveRow)` immediately as each A2S_INFO packet returns (domestic servers respond in 18~45ms).
+ */
+class StreamingUdpProber {
+  constructor({ maxTargets = 700, tailTimeoutMs = 860, onResult }) {
+    this.maxTargets = maxTargets;
+    this.tailTimeoutMs = tailTimeoutMs;
+    this.onResult = onResult;
+    this.queuedSet = new Set();
+    this.sendQueue = [];
+    this.sentAt = new Map();
+    this.results = new Map();
+    this.sock = dgram.createSocket('udp4');
+    this.bound = false;
+    this.pumping = false;
+    this.sealed = false;
+    this.settled = false;
+    this.tailTimer = null;
+    this.hardTimer = null;
+    this.resolveDone = null;
+
+    this.donePromise = new Promise((resolve) => {
+      this.resolveDone = resolve;
+    });
+
+    this.sock.on('error', () => this.finish());
+    this.sock.on('message', (msg, rinfo) => this.handleMessage(msg, rinfo));
+    this.sock.bind(0, '0.0.0.0', () => {
+      this.bound = true;
+      try { this.sock.setRecvBufferSize(2 * 1024 * 1024); } catch { /* optional */ }
+      this.schedulePump();
+    });
+    this.hardTimer = setTimeout(() => this.finish(), 4800);
   }
-  if (!targets.length) return results;
 
-  return new Promise((resolve) => {
-    const sock = dgram.createSocket('udp4');
-    const sentAt = new Map();
-    let settled = false;
+  get queuedCount() {
+    return this.queuedSet.size;
+  }
 
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      try { sock.close(); } catch { /* ignore */ }
-      resolve(results);
+  get respondedCount() {
+    return this.results.size;
+  }
+
+  enqueue(addresses) {
+    if (this.settled) return;
+    let added = 0;
+    for (const raw of addresses) {
+      if (this.queuedSet.size >= this.maxTargets) break;
+      if (!raw || this.queuedSet.has(raw)) continue;
+      try {
+        const ep = parseServerAddress(raw);
+        if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ep.host)) continue;
+        const key = `${ep.host}:${ep.port}`;
+        if (this.queuedSet.has(key)) continue;
+        this.queuedSet.add(key);
+        this.sendQueue.push(ep);
+        added++;
+      } catch { /* skip invalid endpoint */ }
+    }
+    if (added > 0) this.schedulePump();
+    else if (this.sealed && this.sendQueue.length === 0) this.armTailTimer();
+  }
+
+  schedulePump() {
+    if (this.settled || !this.bound || this.pumping) return;
+    if (this.sendQueue.length === 0) {
+      if (this.sealed) this.armTailTimer();
+      return;
+    }
+    if (this.tailTimer) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = null;
+    }
+    this.pumping = true;
+    const pumpStep = () => {
+      if (this.settled) return;
+      const count = Math.min(36, this.sendQueue.length);
+      for (let i = 0; i < count; i++) {
+        const ep = this.sendQueue.shift();
+        const key = `${ep.host}:${ep.port}`;
+        this.sentAt.set(key, performance.now());
+        try { this.sock.send(A2S_HEADER, ep.port, ep.host); } catch { /* ignore */ }
+      }
+      if (this.sendQueue.length > 0) {
+        setTimeout(pumpStep, 10);
+      } else {
+        this.pumping = false;
+        if (this.sealed) this.armTailTimer();
+      }
     };
+    pumpStep();
+  }
 
-    sock.on('error', () => finish());
-
-    sock.on('message', (msg, rinfo) => {
-      const key = `${rinfo.address}:${rinfo.port}`;
-      if (msg.length >= 9 && msg.readInt32LE(0) === -1 && msg[4] === 0x41) {
-        const challenge = msg.subarray(5, 9);
-        const pkt = Buffer.concat([A2S_HEADER, challenge]);
-        sentAt.set(key, performance.now());
-        try { sock.send(pkt, rinfo.port, rinfo.address); } catch { /* ignore */ }
-        return;
-      }
-      if (msg.length >= 22 && msg.readInt32LE(0) === -1 && msg[4] === 0x49) {
-        const t0 = sentAt.get(key) ?? performance.now() - 32;
-        const rtt = Math.max(1, performance.now() - t0);
-        const parsed = parseA2sInfoPacket(msg, rinfo.address, rinfo.port, rtt);
-        if (parsed) results.set(key, parsed);
-      }
-    });
-
-    sock.bind(0, '0.0.0.0', () => {
-      try { sock.setRecvBufferSize(2 * 1024 * 1024); } catch { /* optional */ }
-      let i = 0;
-      const BATCH = 36;
-      const pump = () => {
-        if (settled) return;
-        const end = Math.min(targets.length, i + BATCH);
-        for (; i < end; i++) {
-          const t = targets[i];
-          const key = `${t.host}:${t.port}`;
-          sentAt.set(key, performance.now());
-          try { sock.send(A2S_HEADER, t.port, t.host); } catch { /* ignore */ }
+  handleMessage(msg, rinfo) {
+    if (this.settled) return;
+    const key = `${rinfo.address}:${rinfo.port}`;
+    if (msg.length >= 9 && msg.readInt32LE(0) === -1 && msg[4] === 0x41) {
+      const challenge = msg.subarray(5, 9);
+      const pkt = Buffer.concat([A2S_HEADER, challenge]);
+      this.sentAt.set(key, performance.now());
+      try { this.sock.send(pkt, rinfo.port, rinfo.address); } catch { /* ignore */ }
+      return;
+    }
+    if (msg.length >= 22 && msg.readInt32LE(0) === -1 && msg[4] === 0x49) {
+      const t0 = this.sentAt.get(key) ?? performance.now() - 32;
+      const rtt = Math.max(1, performance.now() - t0);
+      const parsed = parseA2sInfoPacket(msg, rinfo.address, rinfo.port, rtt);
+      if (parsed) {
+        parsed.isCustom = isCustomServer(parsed);
+        this.results.set(key, parsed);
+        this.onResult?.(parsed);
+        if (this.sealed && this.sendQueue.length === 0 && this.results.size >= this.queuedSet.size) {
+          this.finish();
         }
-        if (i < targets.length) {
-          setTimeout(pump, 10);
-        } else {
-          setTimeout(finish, timeoutMs);
-        }
-      };
-      pump();
-    });
+      }
+    }
+  }
 
-    setTimeout(finish, timeoutMs + Math.ceil(targets.length / 36) * 14 + 280);
-  });
-}
+  armTailTimer() {
+    if (this.settled || this.tailTimer) return;
+    if (this.queuedSet.size === 0) {
+      this.finish();
+      return;
+    }
+    this.tailTimer = setTimeout(() => this.finish(), this.tailTimeoutMs);
+  }
 
-function isCustomServer(s) {
-  const gd = (s.gameDesc || '').trim();
-  if (gd && gd !== 'Left 4 Dead 2') return true;
-  if (s.maxPlayers > 8) return true;
-  const customTagRe = /anne|purecoop|gravity|rpg|100tick|128tick|60tick|multislot|spx|si\d|zonemod|confogl|promod|hunter|witch|tank|custom|mod/i;
-  return s.tags.some((t) => customTagRe.test(t));
+  sealAndWait() {
+    this.sealed = true;
+    if (!this.pumping && this.sendQueue.length === 0) {
+      this.armTailTimer();
+    }
+    return this.donePromise;
+  }
+
+  finish() {
+    if (this.settled) return;
+    this.settled = true;
+    if (this.tailTimer) clearTimeout(this.tailTimer);
+    if (this.hardTimer) clearTimeout(this.hardTimer);
+    try { this.sock.close(); } catch { /* ignore */ }
+    this.resolveDone?.(this.results);
+  }
 }
 
 export class ServerDiscovery {
-  constructor(getSavedEntries) {
+  constructor(getSavedEntries, emit) {
     this.getSavedEntries = getSavedEntries;
+    this.emit = emit;
     this.cache = null;
     this.cacheAt = 0;
     this.inFlight = null;
     this.masterCache = new Map();
     this.masterAt = 0;
-  }
-
-  async getMasterDirectory(force = false) {
-    if (!force && this.masterCache.size > 0 && Date.now() - this.masterAt < 45_000) {
-      return new Map(this.masterCache);
-    }
-    const fetched = await fetchMasterDirectoryPages();
-    if (fetched.size > 0) {
-      this.masterCache = fetched;
-      this.masterAt = Date.now();
-    }
-    return new Map(this.masterCache);
+    this.runSeq = 0;
   }
 
   async discover({ force = false } = {}) {
@@ -425,77 +506,52 @@ export class ServerDiscovery {
     }
     if (this.inFlight) return this.inFlight;
 
+    const runId = ++this.runSeq;
+
     this.inFlight = (async () => {
-      const [{ favorites: vdfFavs, history: vdfHist }, masterMap, saved] = await Promise.all([
-        readLocalSteamVdfServers(),
-        this.getMasterDirectory(force),
-        this.getSavedEntries ? this.getSavedEntries() : Promise.resolve([]),
-      ]);
+      this.emit?.({
+        type: 'servers_discover_progress',
+        runId,
+        phase: 'start',
+        probedCount: 0,
+        probeTotal: 0,
+        onlineCount: 0,
+      });
 
-      // Build prioritized UDP A2S_INFO probe list (user favorites/saved + populated master servers + low-offset CN servers + recent history)
-      const udpTargets = new Set();
-      for (const addr of vdfFavs.keys()) udpTargets.add(addr);
-      for (const s of saved) if (s?.addr) udpTargets.add(s.addr);
-      for (const sv of masterMap.values()) {
-        if (udpTargets.size >= 520) break;
-        udpTargets.add(sv.addr);
-      }
-      for (const addr of vdfHist.keys()) {
-        if (udpTargets.size >= 640) break;
-        udpTargets.add(addr);
-      }
+      let vdfFavs = new Map();
+      let vdfHist = new Map();
+      const mergedByConnect = new Map();
+      const addrToConnect = new Map();
+      const dirtyConnects = new Set();
+      let dirtyFavs = false;
+      let dirtyHist = false;
+      let flushTimer = null;
 
-      const probed = await probeUdpBatch([...udpTargets], 920);
-
-      // Merge Master Directory (1000+ servers) + live UDP A2S_INFO observations (real ping, exact gameDesc, full sv_tags)
-      const mergedByConnect = new Map(masterMap);
-      for (const liveRow of probed.values()) {
-        const lastPlayed = vdfHist.get(liveRow.addr) ?? vdfHist.get(liveRow.connectAddr) ?? 0;
-        const steamFavorite = vdfFavs.has(liveRow.addr) || vdfFavs.has(liveRow.connectAddr);
-        mergedByConnect.set(liveRow.connectAddr, {
-          ...liveRow,
+      const annotateRow = (row) => {
+        const lastPlayed = row.lastPlayed ?? vdfHist.get(row.addr) ?? vdfHist.get(row.connectAddr) ?? 0;
+        const steamFavorite = Boolean(row.steamFavorite || vdfFavs.has(row.addr) || vdfFavs.has(row.connectAddr));
+        const isCustom = row.isCustom ?? isCustomServer(row);
+        return {
+          ...row,
+          isCustom,
           ...(lastPlayed ? { lastPlayed } : {}),
           ...(steamFavorite ? { steamFavorite: true } : {}),
-        });
-      }
+        };
+      };
 
-      // Annotate remaining master servers with VDF favorite/history metadata if matched
-      for (const [conn, row] of mergedByConnect.entries()) {
-        const lp = row.lastPlayed ?? vdfHist.get(row.addr) ?? vdfHist.get(conn) ?? 0;
-        const sf = row.steamFavorite || vdfFavs.has(row.addr) || vdfFavs.has(conn);
-        if (lp || sf) {
-          mergedByConnect.set(conn, {
-            ...row,
-            ...(lp ? { lastPlayed: lp } : {}),
-            ...(sf ? { steamFavorite: true } : {}),
-          });
-        }
-      }
-
-      // Default ordering: pinged low-latency servers first, then active players descending
-      const internet = [...mergedByConnect.values()].sort((a, b) => {
-        const ap = a.ping ?? 9999;
-        const bp = b.ping ?? 9999;
-        if ((ap < 9999) !== (bp < 9999)) return ap < 9999 ? -1 : 1;
-        if (ap !== bp) return ap - bp;
-        return b.players - a.players;
-      });
-      const custom = internet.filter(isCustomServer);
-
-      const buildVdfList = (addrMap, isFavTab = false) => {
+      const buildVdfList = (addrMap, isFavTab = false, probedMap) => {
         const rows = [];
         const seen = new Set();
         for (const [addr, lastPlayed] of addrMap.entries()) {
-          const hit =
-            probed.get(addr) ??
-            mergedByConnect.get(addr) ??
-            [...mergedByConnect.values()].find((x) => x.addr === addr);
+          const mappedConn = addrToConnect.get(addr) ?? addr;
+          const hit = probedMap.get(addr) ?? mergedByConnect.get(mappedConn) ?? mergedByConnect.get(addr);
           const key = hit ? hit.connectAddr : addr;
           if (seen.has(key)) continue;
           seen.add(key);
           if (hit) {
             rows.push({
               ...hit,
+              isCustom: hit.isCustom ?? isCustomServer(hit),
               ...(lastPlayed ? { lastPlayed } : {}),
               ...(isFavTab || vdfFavs.has(addr) ? { steamFavorite: true } : {}),
             });
@@ -516,6 +572,7 @@ export class ServerDiscovery {
               vac: false,
               password: false,
               responded: false,
+              isCustom: false,
               ...(lastPlayed ? { lastPlayed } : {}),
               ...(isFavTab ? { steamFavorite: true } : {}),
             });
@@ -524,10 +581,159 @@ export class ServerDiscovery {
         return rows;
       };
 
-      const favorites = buildVdfList(vdfFavs, true).sort(
+      let prober;
+      const flushBatch = () => {
+        flushTimer = null;
+        if (!dirtyConnects.size && !dirtyFavs && !dirtyHist) return;
+
+        const upserts = [];
+        for (const conn of dirtyConnects) {
+          const row = mergedByConnect.get(conn);
+          if (row) upserts.push(row);
+        }
+        dirtyConnects.clear();
+
+        const payload = {
+          type: 'servers_discover_progress',
+          runId,
+          phase: 'batch',
+          upserts,
+          probedCount: prober ? prober.respondedCount : 0,
+          probeTotal: prober ? prober.queuedCount : 0,
+          onlineCount: mergedByConnect.size,
+        };
+
+        if (dirtyFavs && vdfFavs.size > 0) {
+          dirtyFavs = false;
+          payload.favorites = buildVdfList(vdfFavs, true, prober.results);
+        }
+        if (dirtyHist && vdfHist.size > 0) {
+          dirtyHist = false;
+          payload.history = buildVdfList(vdfHist, false, prober.results)
+            .sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || Number(b.responded) - Number(a.responded))
+            .slice(0, 220);
+        }
+
+        this.emit?.(payload);
+      };
+
+      const scheduleFlush = () => {
+        if (!flushTimer) {
+          flushTimer = setTimeout(flushBatch, 120);
+        }
+      };
+
+      prober = new StreamingUdpProber({
+        maxTargets: 700,
+        tailTimeoutMs: 860,
+        onResult: (liveRow) => {
+          const prevConn = addrToConnect.get(liveRow.addr);
+          if (prevConn && prevConn !== liveRow.connectAddr && mergedByConnect.has(prevConn)) {
+            const prev = mergedByConnect.get(prevConn);
+            if (prev && prev.ping === null) mergedByConnect.delete(prevConn);
+          }
+          const enriched = annotateRow(liveRow);
+          addrToConnect.set(enriched.addr, enriched.connectAddr);
+          mergedByConnect.set(enriched.connectAddr, enriched);
+          dirtyConnects.add(enriched.connectAddr);
+          if (vdfFavs.has(enriched.addr) || vdfFavs.has(enriched.connectAddr)) dirtyFavs = true;
+          if (vdfHist.has(enriched.addr) || vdfHist.has(enriched.connectAddr)) dirtyHist = true;
+          scheduleFlush();
+        },
+      });
+
+      // Producer 1 (finishes in ~15ms): local Steam serverbrowser_hist.vdf + Matcha saved servers -> probe immediately!
+      const localTask = Promise.all([
+        readLocalSteamVdfServers(),
+        this.getSavedEntries ? this.getSavedEntries() : Promise.resolve([]),
+      ]).then(([{ favorites, history }, saved]) => {
+        vdfFavs = favorites;
+        vdfHist = history;
+
+        // Re-annotate any rows that already arrived before VDF finished
+        for (const [conn, row] of mergedByConnect.entries()) {
+          const next = annotateRow(row);
+          if (next.lastPlayed !== row.lastPlayed || next.steamFavorite !== row.steamFavorite) {
+            mergedByConnect.set(conn, next);
+            dirtyConnects.add(conn);
+          }
+        }
+
+        const priorityTargets = [];
+        for (const addr of vdfFavs.keys()) priorityTargets.push(addr);
+        for (const s of saved) if (s?.addr) priorityTargets.push(s.addr);
+        const recentHist = [...vdfHist.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 140)
+          .map(([addr]) => addr);
+        priorityTargets.push(...recentHist);
+
+        prober.enqueue(priorityTargets);
+        if (vdfFavs.size > 0) dirtyFavs = true;
+        if (vdfHist.size > 0) dirtyHist = true;
+        scheduleFlush();
+      });
+
+      // Producer 2 (streams each 100-server page in 120~600ms): Master Directory shards
+      const directoryTask = (async () => {
+        const useWarmMaster = !force && this.masterCache.size > 0 && Date.now() - this.masterAt < 45_000;
+        const ingestRows = (rows, shardIdx = 0) => {
+          const probeCandidates = [];
+          for (const rawRow of rows) {
+            // Never overwrite an already-probed live UDP observation with directory snapshot data
+            const existing = mergedByConnect.get(rawRow.connectAddr);
+            if (existing && existing.ping !== null) continue;
+            const enriched = annotateRow(rawRow);
+            addrToConnect.set(enriched.addr, enriched.connectAddr);
+            mergedByConnect.set(enriched.connectAddr, enriched);
+            dirtyConnects.add(enriched.connectAddr);
+            if (enriched.players > 0 || shardIdx < 5) {
+              probeCandidates.push(enriched.addr);
+            }
+          }
+          if (probeCandidates.length) prober.enqueue(probeCandidates);
+          scheduleFlush();
+        };
+
+        if (useWarmMaster) {
+          const cachedRows = [...this.masterCache.values()].sort((a, b) => b.players - a.players);
+          ingestRows(cachedRows, 0);
+          prober.enqueue(cachedRows.slice(0, 540).map((r) => r.addr));
+        } else {
+          const fetched = await streamMasterDirectoryPages((shardRows, shardIdx) => {
+            ingestRows(shardRows, shardIdx);
+          });
+          if (fetched.size > 0) {
+            this.masterCache = fetched;
+            this.masterAt = Date.now();
+            // Fill any remaining UDP probe budget with unprobed directory endpoints
+            prober.enqueue([...fetched.values()].slice(0, 560).map((r) => r.addr));
+          }
+        }
+      })();
+
+      await Promise.all([localTask, directoryTask]);
+      const probed = await prober.sealAndWait();
+
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+
+      // Final summary ordering: pinged low-latency servers first, then active players descending
+      const internet = [...mergedByConnect.values()].map(annotateRow).sort((a, b) => {
+        const ap = a.ping ?? 9999;
+        const bp = b.ping ?? 9999;
+        if ((ap < 9999) !== (bp < 9999)) return ap < 9999 ? -1 : 1;
+        if (ap !== bp) return ap - bp;
+        return b.players - a.players;
+      });
+      const custom = internet.filter((s) => s.isCustom);
+
+      const favorites = buildVdfList(vdfFavs, true, probed).sort(
         (a, b) => Number(b.responded) - Number(a.responded) || b.players - a.players || (a.ping ?? 9999) - (b.ping ?? 9999),
       );
-      const history = buildVdfList(vdfHist, false)
+      const history = buildVdfList(vdfHist, false, probed)
         .sort((a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || Number(b.responded) - Number(a.responded))
         .slice(0, 220);
 
@@ -536,12 +742,22 @@ export class ServerDiscovery {
         custom,
         favorites,
         history,
-        scannedCount: Math.max(mergedByConnect.size, udpTargets.size),
+        scannedCount: Math.max(mergedByConnect.size, prober.queuedCount),
         onlineCount: internet.length,
         refreshedAt: new Date().toISOString(),
       };
       this.cache = snapshot;
       this.cacheAt = Date.now();
+
+      this.emit?.({
+        type: 'servers_discover_progress',
+        runId,
+        phase: 'done',
+        probedCount: prober.respondedCount,
+        probeTotal: prober.queuedCount,
+        onlineCount: internet.length,
+      });
+
       return snapshot;
     })().finally(() => {
       this.inFlight = null;
