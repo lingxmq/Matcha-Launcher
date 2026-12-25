@@ -18,6 +18,7 @@
   import Toggle from './Toggle.svelte';
   import FriendServers from './FriendServers.svelte';
   import DownloadsPopover from './DownloadsPopover.svelte';
+  import NotificationsPopover from './NotificationsPopover.svelte';
   import CommunityAvatar from './CommunityAvatar.svelte';
   import WallpaperQuickSwitch from './WallpaperQuickSwitch.svelte';
   import { app } from '../stores/app.svelte';
@@ -114,6 +115,7 @@
       <span class="acc-name">{accName}</span>
       {#if accUser}<i class="acc-lv mono">Lv.{accUser.trust_level}</i>{/if}
     </button>
+    <NotificationsPopover />
     <DownloadsPopover />
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
     <WallpaperQuickSwitch />

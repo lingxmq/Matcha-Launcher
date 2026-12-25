@@ -41,7 +41,11 @@
     type HubModDetail,
     type HubRootComment,
   } from '../api/community';
-  import { communityAccount, initCommunityAccount } from '../stores/community-account.svelte';
+  import {
+    communityAccount,
+    initCommunityAccount,
+    refreshUnreadNotifications,
+  } from '../stores/community-account.svelte';
   import { app, mib } from '../stores/app.svelte';
   import { errorText } from '../api/bridge';
 
@@ -62,10 +66,12 @@
   ];
 
   let search = $state(cache?.search ?? '');
-  let mapKind = $state<'all' | 'campaign' | 'short' | 'puzzle'>('all');
-  let activeChip = $state('');
   let query = $state<HubQuery>(
     cache?.query ?? { q: '', category: 'map', map_kind: 'all', tag: '', sort_by: 'hot_score', page: 1 },
+  );
+  const mapKind = $derived(((query.map_kind as 'all' | 'campaign' | 'short' | 'puzzle') || 'all'));
+  const activeChip = $derived(
+    query.has_chinese ? 'zh' : query.no_dependency ? 'nodep' : query.tag || '',
   );
   let result = $state<HubSearchPage | null>(cache?.result ?? null);
   let loading = $state(false);
@@ -105,6 +111,8 @@
 
   let expandedReplies = $state<Record<number, boolean>>({});
   let postingComment = $state(false);
+  let highlightedCommentId = $state<number | null>(null);
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
   /* ---------- Sync Code / Upload / 8-Thread Range Speed Benchmark Modals ---------- */
   let activeModal = $state<'sync_code' | 'upload' | 'speed_bench' | null>(null);
@@ -209,19 +217,18 @@
     }
   }
 
-  function pickKind(k: typeof mapKind) {
-    mapKind = k;
+  function pickKind(k: 'all' | 'campaign' | 'short' | 'puzzle') {
     void browse({ map_kind: k, page: 1 });
   }
 
   function pickChip(code: string) {
-    activeChip = activeChip === code ? '' : code;
-    const isTag = activeChip && !['zh', 'nodep'].includes(activeChip);
+    const nextChip = code === '' ? '' : activeChip === code ? '' : code;
+    const isTag = nextChip !== '' && !['zh', 'nodep'].includes(nextChip);
     void browse({
       page: 1,
-      has_chinese: activeChip === 'zh' ? true : undefined,
-      no_dependency: activeChip === 'nodep' ? true : undefined,
-      tag: isTag ? activeChip : '',
+      has_chinese: nextChip === 'zh' ? true : undefined,
+      no_dependency: nextChip === 'nodep' ? true : undefined,
+      tag: isTag ? nextChip : '',
     });
   }
 
@@ -324,6 +331,7 @@
       comments = c.items;
       totalComments = c.total_count;
       void initCommunityAccount(true);
+      void refreshUnreadNotifications();
       app.toast('评论已发布');
     } catch (e) {
       app.toast(errorText(e));
@@ -361,6 +369,7 @@
       comments = c.items;
       totalComments = c.total_count;
       void initCommunityAccount(true);
+      void refreshUnreadNotifications();
       app.toast('回复已发布');
     } catch (e) {
       app.toast(errorText(e));
@@ -374,6 +383,7 @@
       const res = await toggleCommentLike(cm.id);
       cm.viewer_liked = res.liked;
       cm.like_count = res.like_count;
+      void refreshUnreadNotifications();
     } catch (e) {
       app.toast(errorText(e));
     }
@@ -504,6 +514,28 @@
     }
   });
 
+  $effect(() => {
+    const jump = communityAccount.pendingCommentJump;
+    if (!jump) return;
+    communityAccount.pendingCommentJump = null;
+    void (async () => {
+      await openDetail(jump.modId);
+      if (jump.rootCommentId) {
+        expandedReplies[jump.rootCommentId] = true;
+      }
+      if (jump.commentId) {
+        highlightedCommentId = jump.commentId;
+        if (highlightTimer) clearTimeout(highlightTimer);
+        highlightTimer = setTimeout(() => {
+          highlightedCommentId = null;
+        }, 3800);
+        await tick();
+        const el = detailScrollEl?.querySelector<HTMLElement>(`[data-comment-id="${jump.commentId}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    })();
+  });
+
   onMount(() => {
     if (cache) {
       const top = cache.scroll;
@@ -515,12 +547,13 @@
 
   onDestroy(() => {
     seq++;
-    if (result && !detail) {
+    if (highlightTimer) clearTimeout(highlightTimer);
+    if (result) {
       cache = {
         query: $state.snapshot(query),
         result: $state.snapshot(result) as HubSearchPage,
         search,
-        scroll: scroller?.scrollTop ?? 0,
+        scroll: detail ? (cache?.scroll ?? 0) : (scroller?.scrollTop ?? 0),
       };
     }
   });
@@ -767,7 +800,7 @@
                 {@const expanded = !!expandedReplies[c.id]}
                 {@const shownReplies = expanded ? c.replies : c.replies.slice(0, 3)}
                 {@const isReplyingHere = inlineReplyTarget?.rootId === c.id}
-                <div class="c-item">
+                <div class="c-item" data-comment-id={c.id} class:notif-highlight={highlightedCommentId === c.id}>
                   <div class="c-user-row">
                     <CommunityAvatar avatar={c.author.avatar} name={c.author.display_name} size={34} />
                     <div class="c-author-meta">
@@ -807,7 +840,7 @@
                   {#if c.replies.length > 0}
                     <div class="sub-box">
                       {#each shownReplies as r (r.id)}
-                        <div class="sub-row">
+                        <div class="sub-row" data-comment-id={r.id} class:notif-highlight={highlightedCommentId === r.id}>
                           <CommunityAvatar avatar={r.author.avatar} name={r.author.display_name} size={22} />
                           <div class="sub-body">
                             <span class="sub-author">{r.author.display_name}</span>
@@ -1000,7 +1033,16 @@
           <div class="empty">
             <Search size={28} strokeWidth={1.25} />
             <h2>没有匹配的地图</h2>
-            <button type="button" class="btn" onclick={() => { search = ''; activeChip = ''; pickKind('all'); }}>重置筛选</button>
+            <button
+              type="button"
+              class="btn"
+              onclick={() => {
+                search = '';
+                void browse({ q: '', map_kind: 'all', tag: '', has_chinese: undefined, no_dependency: undefined, page: 1 });
+              }}
+            >
+              重置筛选
+            </button>
           </div>
         {:else}
           <div class="grid" class:fresh>
@@ -1529,5 +1571,15 @@
 
   @media (max-width: 960px) {
     .hero-two-col, .bottom-two-col { grid-template-columns: 1fr; }
+  }
+
+  .c-item.notif-highlight, .sub-row.notif-highlight {
+    border-radius: 12px;
+    background: rgb(16 185 129 / 0.14);
+    box-shadow: inset 0 0 0 1.5px rgb(52 211 153 / 0.6), 0 0 22px -6px rgb(16 185 129 / 0.35);
+    transition: background 400ms ease, box-shadow 400ms ease;
+  }
+  .sub-row.notif-highlight {
+    padding: 6px 8px;
   }
 </style>

@@ -391,3 +391,60 @@ export async function updateMyProfileAndPrivacy(payload: {
     body: payload,
   });
 }
+
+/* ---------- B 站式单向互动通知盒子（回复 / @提及 / 点赞合并 / 系统通知） ---------- */
+export type CommunityNotificationType = 'reply' | 'mention' | 'comment_like' | 'system';
+export type CommunityNotificationCategory = 'all' | 'interact' | 'like' | 'system';
+
+export interface CommunityUnreadSummary {
+  unread_total: number;
+  interact_unread: number;
+  like_unread: number;
+  system_unread: number;
+}
+
+export interface CommunityNotificationItem {
+  id: number;
+  notif_type: CommunityNotificationType;
+  actor_id: number | null;
+  actor_nickname: string;
+  actor_avatar: string | null;
+  mod_id: number | null;
+  mod_title: string;
+  root_comment_id: number | null;
+  comment_id: number | null;
+  agg_count: number;
+  content_preview: string;
+  target_excerpt: string;
+  is_read: boolean;
+  updated_at: string;
+}
+
+export async function fetchUnreadNotifications(): Promise<CommunityUnreadSummary> {
+  if (!getCommunityToken()) {
+    return { unread_total: 0, interact_unread: 0, like_unread: 0, system_unread: 0 };
+  }
+  const { data } = await apiRequest<CommunityUnreadSummary>('/api/v1/notifications/unread-count');
+  return data;
+}
+
+export async function fetchCommunityNotifications(
+  category: CommunityNotificationCategory = 'all',
+  limit = 30,
+): Promise<{ items: CommunityNotificationItem[]; unread: CommunityUnreadSummary }> {
+  const { data } = await apiRequest<{ items: CommunityNotificationItem[]; unread: CommunityUnreadSummary }>(
+    `/api/v1/notifications?category=${category}&limit=${limit}`,
+  );
+  return data;
+}
+
+export async function markCommunityNotificationsRead(payload: {
+  notification_id?: number;
+  category?: CommunityNotificationCategory;
+}): Promise<CommunityUnreadSummary> {
+  const { data } = await apiRequest<{ unread: CommunityUnreadSummary }>('/api/v1/notifications/read', {
+    method: 'POST',
+    body: payload,
+  });
+  return data.unread;
+}
