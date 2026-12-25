@@ -30,7 +30,7 @@
           "$RESOURCE/media/home-relax.mp3"
         ]
       },
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://asset.localhost asset: https://*.hdslb.com https://www.gamemaps.com http://127.0.0.1:5180 http://127.0.0.1:5181 http://127.0.0.1:8001 https://*.matchamods.com; font-src 'self'; media-src 'self' blob: http://asset.localhost asset:; frame-src https://player.bilibili.com; connect-src 'self' ipc: http://ipc.localhost http://asset.localhost asset: http://localhost:5173 ws://localhost:5173 http://127.0.0.1:5180 http://127.0.0.1:5181 http://127.0.0.1:5182 http://127.0.0.1:8001 https://*.matchamods.com"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://asset.localhost asset: https://*.hdslb.com https://www.gamemaps.com http://127.0.0.1:5180 http://127.0.0.1:5181 http://127.0.0.1:8001 https://*.matchamods.com http://*.matchamods.com; font-src 'self'; media-src 'self' blob: http://asset.localhost asset:; frame-src https://player.bilibili.com; connect-src 'self' ipc: http://ipc.localhost http://asset.localhost asset: http://localhost:5173 ws://localhost:5173 http://127.0.0.1:5180 http://127.0.0.1:5181 http://127.0.0.1:5182 http://127.0.0.1:8001 https://*.matchamods.com http://*.matchamods.com"
     }
   },
   "bundle": {
