@@ -15,9 +15,19 @@
   import Zap from '@lucide/svelte/icons/zap';
   import Upload from '@lucide/svelte/icons/upload';
   import Link from '@lucide/svelte/icons/link';
+  import ImageIcon from '@lucide/svelte/icons/image';
+  import Tv from '@lucide/svelte/icons/tv';
+  import ThumbsUp from '@lucide/svelte/icons/thumbs-up';
+  import Package from '@lucide/svelte/icons/package';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Tag from '@lucide/svelte/icons/tag';
+  import Check from '@lucide/svelte/icons/check';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
   import EmojiPicker from '../components/EmojiPicker.svelte';
+  import RichCommentText from '../components/RichCommentText.svelte';
+  import { stripRawWindowsEmojiPrefix } from '../components/social-stickers';
   import '../styles/discover.css';
   import {
     browseCommunityMods,
@@ -475,8 +485,8 @@
 
       bench.running = false;
       dlProgress[modId] = 'done';
-      bench.statusText = `✅ 实测完成！8 线程均速 ${bench.speedMBps} MiB/s（耗时 ${bench.elapsedSec}s），SHA256 校验通过！`;
-      app.toast(`✅《${title}》下载校验完成：${bench.speedMBps} MiB/s`);
+      bench.statusText = `实测完成：8 线程均速 ${bench.speedMBps} MiB/s（耗时 ${bench.elapsedSec}s），SHA256 校验通过`;
+      app.toast(`《${title}》下载校验完成：${bench.speedMBps} MiB/s`);
     } catch (e) {
       if (timer) clearInterval(timer);
       bench.running = false;
@@ -603,14 +613,16 @@
             {#if detail.preview_bvid}
               <div class="seg">
                 <button type="button" class:on={mediaMode === 'art'} onclick={() => (mediaMode = 'art')}>
-                  🖼️ 地图预览 ({slides.length})
+                  <ImageIcon size={13} />地图预览 ({slides.length})
                 </button>
                 <button type="button" class:on={mediaMode === 'bvid'} onclick={() => (mediaMode = 'bvid')}>
-                  📺 B站演示 ({detail.preview_bvid})
+                  <Tv size={13} />B站演示 ({detail.preview_bvid})
                 </button>
               </div>
             {:else}
-              <span style="font-weight:500;">🖼️ 地图预览 <span class="muted">· 共 {slides.length} 张 VPK 原生截图</span></span>
+              <span class="ic-inline" style="font-weight:500;">
+                <ImageIcon size={14} style="color:var(--md-primary);" />地图预览 <span class="muted">· 共 {slides.length} 张 VPK 原生截图</span>
+              </span>
             {/if}
             <span class="muted">首图自动读取游戏选图封面</span>
           </div>
@@ -629,7 +641,7 @@
 
           <dl class="facts-strip">
             <div><dt>文件大小</dt><dd class="mono">{mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}</dd></div>
-            <div><dt>推荐口碑</dt><dd class="mono score">👍 {Math.round(detail.rank_score * 100)}%</dd></div>
+            <div><dt>推荐口碑</dt><dd class="mono score ic-inline"><ThumbsUp size={13} />{Math.round(detail.rank_score * 100)}%</dd></div>
             <div><dt>累计下载</dt><dd class="mono">{detail.valid_download_count}</dd></div>
             <div>
               <dt>版本</dt>
@@ -645,15 +657,15 @@
 
           <div class="dep-card">
             <div class="dep-head">
-              <b>📦 前置依赖与分卷归拢</b>
+              <b class="ic-inline"><Package size={14} style="color:var(--md-primary);" />前置依赖与分卷归拢</b>
               <span class="muted">独立收纳不与创意工坊冲突</span>
             </div>
             {#if detail.required_dependencies.length === 0}
-              <p class="dep-ok">✅ 无需任何额外前置，一键启用无紫黑格</p>
+              <p class="dep-ok ic-inline"><CircleCheck size={14} style="color:#22c55e;" />无需任何额外前置，一键启用无紫黑格</p>
             {:else}
               {#each detail.required_dependencies as d (d.dep_mod_id)}
                 <div class="dep-line">
-                  <span>🔗 [必装前置] {d.dep_title}</span>
+                  <span class="ic-inline"><Link size={13} style="color:var(--md-primary);" />[必装前置] {d.dep_title}</span>
                   <span class="mono">{d.size_mb} MiB</span>
                 </div>
               {/each}
@@ -663,12 +675,12 @@
           <div class="dl-row">
             {#if typeof dl === 'number'}
               <button type="button" class="btn primary dl-main" disabled>
-                ⚡ 8 线程并发下载中 {dl}%…
+                <Zap size={15} />8 线程并发下载中 {dl}%…
               </button>
             {:else}
               <button type="button" class="btn primary dl-main" onclick={() => run8ThreadDownload(detail!.id, true)}>
                 <Download size={16} />
-                {dl === 'done' ? '✓ 校验通过 · 再次测速' : '一键高速下载'} · {mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}
+                {dl === 'done' ? '校验通过 · 再次测速' : '一键高速下载'} · {mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}
               </button>
             {/if}
           </div>
@@ -680,17 +692,23 @@
         </div>
       </div>
 
-      <!-- 3 秒排雷标签投票 -->
+      <!-- 3 秒排雷标签投票（纯矢量 SF Symbols 风格，告别生硬 Windows Emoji） -->
       <section class="vote-card">
-        <div style="margin-bottom:8px;">
-          <b>⚡ 3 秒排雷标签投票</b>
-          <span class="muted" style="margin-left:8px;">点一下标签帮其他玩家快速排雷</span>
+        <div class="ic-inline" style="margin-bottom:10px;">
+          <Sparkles size={14} style="color:var(--md-primary);" />
+          <b>玩家快捷排雷印象</b>
+          <span class="muted" style="margin-left:4px;">点一下标签帮其他玩家快速排雷</span>
         </div>
         <div class="vote-row">
           {#each detail.tag_votes_detail as tv (tv.tag)}
             <button type="button" class="vote-chip" class:voted={tv.voted} onclick={() => handleVoteTag(tv.tag)}>
-              <span>{tv.tag}</span>
-              <span class="mono">{tv.count}</span>
+              {#if tv.voted}
+                <Check size={12} strokeWidth={2.5} />
+              {:else}
+                <Tag size={12} style="opacity:0.65;" />
+              {/if}
+              <span>{stripRawWindowsEmojiPrefix(tv.tag)}</span>
+              <span class="mono vote-cnt">{tv.count}</span>
             </button>
           {/each}
         </div>
@@ -711,9 +729,10 @@
           <!-- ① 顶部默认主评论框（只用于发新的一级主评论，不与楼层 @回复 混用） -->
           <div class="bili-composer main-top" bind:this={topComposerEl}>
             <CommunityAvatar
-              avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+              avatar={communityAccount.user?.avatar ?? 'avatar:default'}
               name={communityAccount.user?.nickname ?? '访'}
               size={38}
+              online={!!communityAccount.user}
             />
             <div class="composer-body">
               <textarea
@@ -757,18 +776,19 @@
                         <span class="lv-mini mono">Lv.{c.author.trust_level}</span>
                         {#if c.is_mod_author}<span class="c-tag author">UP</span>{/if}
                         {#if c.is_pinned}<span class="c-tag pin">置顶</span>{/if}
-                        {#if c.author.steam_verified_badge}<span class="c-tag">✓ 已认证</span>{/if}
+                        {#if c.author.steam_verified_badge}<span class="c-tag verified"><i class="mini-green-dot"></i>已认证</span>{/if}
                         {#if c.author.l4d2_playtime_hours}<span class="c-tag mono">{c.author.l4d2_playtime_hours}h</span>{/if}
                       </div>
                     </div>
                   </div>
 
-                  <p class="c-body">{c.content}</p>
+                  <p class="c-body"><RichCommentText text={c.content} size={21} /></p>
 
                   <div class="c-meta">
                     <span class="mono">{c.created_at}</span>
-                    <button type="button" class="act-btn" class:liked={c.viewer_liked} onclick={() => handleLikeComment(c)}>
-                      👍 {c.like_count}
+                    <button type="button" class="act-btn like-btn" class:liked={c.viewer_liked} onclick={() => handleLikeComment(c)}>
+                      <ThumbsUp size={13} strokeWidth={c.viewer_liked ? 2.3 : 1.8} />
+                      <span>{c.like_count}</span>
                     </button>
                     <button
                       type="button"
@@ -795,7 +815,7 @@
                             {#if r.reply_to}
                               <span class="reply-at"> 回复 <i class="at-name">@{r.reply_to}</i></span>
                             {/if}
-                            <span>：{r.content}</span>
+                            <span>：<RichCommentText text={r.content} size={19} /></span>
                             <div class="sub-meta">
                               <button
                                 type="button"
@@ -822,7 +842,7 @@
                   {#if isReplyingHere && inlineReplyTarget}
                     <div class="inline-reply-composer">
                       <CommunityAvatar
-                        avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+                        avatar={communityAccount.user?.avatar ?? 'avatar:default'}
                         name={communityAccount.user?.nickname ?? '访'}
                         size={32}
                       />
@@ -856,7 +876,7 @@
           {#if showStickyBottomComposer}
             <div class="sticky-bottom-composer" class:expanded={stickyFocused || mainCommentText.length > 0}>
               <CommunityAvatar
-                avatar={communityAccount.user?.avatar ?? 'preset:bill'}
+                avatar={communityAccount.user?.avatar ?? 'avatar:default'}
                 name={communityAccount.user?.nickname ?? '访'}
                 size={34}
               />
@@ -893,7 +913,7 @@
         </section>
 
         <aside class="desc-card">
-          <h3>📖 地图介绍与关卡结构</h3>
+          <h3 class="ic-inline"><BookOpen size={15} style="color:var(--md-primary);" />地图介绍与关卡结构</h3>
           <p>{detail.description_md}</p>
         </aside>
       </div>
@@ -993,7 +1013,7 @@
                     <i class="r2">{item.hosting_label ?? '高速专线'}</i>
                     {#if item.chapters_count}<i>{item.chapters_count} 章节</i>{/if}
                   </span>
-                  <span class="badge-score mono">👍 {Math.round(item.rank_score * 100)}%</span>
+                  <span class="badge-score mono"><ThumbsUp size={11} />{Math.round(item.rank_score * 100)}%</span>
                 </button>
                 <div class="info">
                   <button type="button" class="title" onclick={() => openDetail(item.id)}><span>{item.title_zh}</span></button>
@@ -1001,12 +1021,12 @@
                   <div class="foot">
                     <span class="stats mono">
                       <Eye size={11} />{item.view_count}
-                      <span>⬇ {item.valid_download_count}</span>
+                      <span class="ic-inline"><Download size={11} />{item.valid_download_count}</span>
                     </span>
                     {#if typeof dl === 'number'}
                       <span class="dl mono">{dl}%</span>
                     {:else if dl === 'done'}
-                      <span class="score mono" style="font-size:11.5px;">✓ 已核验</span>
+                      <span class="score mono ic-inline" style="font-size:11.5px;"><Check size={12} />已核验</span>
                     {:else}
                       <button type="button" class="dl" onclick={() => run8ThreadDownload(item.id, true)}>
                         <Download size={13} />{mib(item.file_size_bytes ?? 0)}
@@ -1045,12 +1065,12 @@
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
     <div class="modal-card wide">
       <div class="m-head">
-        <h3>⚡ 真实地图包 8 线程 HTTP 206 分段下载测速台</h3>
+        <h3 class="ic-inline"><Zap size={16} style="color:var(--md-primary);" />真实地图包 8 线程 HTTP 206 分段下载测速台</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
       <div class="bench-selects">
         <label>
-          <span class="muted">选择本机 QQ 真实地图包：</span>
+          <span class="muted">选择本机真实地图包：</span>
           <select bind:value={bench.modId} disabled={bench.running}>
             {#each result?.items ?? [] as m (m.id)}
               <option value={m.id}>《{m.title_zh}》({mib(m.file_size_bytes ?? 0)})</option>
@@ -1060,9 +1080,9 @@
         <label>
           <span class="muted">模拟网络带宽环境：</span>
           <select bind:value={bench.profile} disabled={bench.running}>
-            <option value="wan_25m">🌐 模拟高速专线 (200Mbps ≈ 25 MiB/s)</option>
-            <option value="unlimited">🚀 本机磁盘极限吞吐 (不限速)</option>
-            <option value="legacy_2m">🐢 对比传统慢速线路 (2 MiB/s)</option>
+            <option value="wan_25m">模拟高速专线 (200Mbps ≈ 25 MiB/s)</option>
+            <option value="unlimited">本机磁盘极限吞吐 (不限速)</option>
+            <option value="legacy_2m">对比传统慢速线路 (2 MiB/s)</option>
           </select>
         </label>
       </div>
@@ -1071,7 +1091,7 @@
         <div><span class="muted">签票耗时</span><b class="mono">{bench.ticketMs} ms</b></div>
         <div><span class="muted">首包 TTFB</span><b class="mono">{bench.ttfbMs} ms</b></div>
         <div><span class="muted">实时吞吐</span><b class="mono">{bench.speedMBps} MiB/s</b></div>
-        <div><span class="muted">SHA256</span><b class="mono">{bench.sha256Ok === null ? '待校验' : bench.sha256Ok ? '✅ 一致' : '❌ 失败'}</b></div>
+        <div><span class="muted">SHA256</span><b class="mono">{bench.sha256Ok === null ? '待校验' : bench.sha256Ok ? '一致' : '失败'}</b></div>
       </div>
 
       <div class="bench-bars">
@@ -1102,7 +1122,7 @@
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
     <div class="modal-card">
       <div class="m-head">
-        <h3>📦 开黑图单 8 位同步码</h3>
+        <h3 class="ic-inline"><Package size={16} style="color:var(--md-primary);" />开黑图单 8 位同步码</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
       <p class="muted">队长分享 8 位同步码到群里，队友粘贴即可一键自动拉齐整套开黑地图与共用前置。</p>
@@ -1123,7 +1143,7 @@
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
     <div class="modal-card">
       <div class="m-head">
-        <h3>📤 投稿三方战役地图</h3>
+        <h3 class="ic-inline"><Upload size={16} style="color:var(--md-primary);" />投稿三方战役地图</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;">
@@ -1153,7 +1173,7 @@
                 app.toast('请填写地图中文名称');
                 return;
               }
-              app.toast(`✅《${uploadTitle}》已加入自动解析队列`);
+              app.toast(`《${uploadTitle}》已加入自动解析队列`);
               uploadTitle = '';
               uploadFileLabel = '';
               activeModal = null;
@@ -1166,6 +1186,28 @@
 {/if}
 
 <style>
+  /* VisionOS 液态通透工作台：让底层治愈系壁纸通透呼吸，不再多层深绿底色叠死 */
+  .hub.discover {
+    background: transparent;
+  }
+  .hub.discover :global(.search) {
+    background: color-mix(in srgb, var(--md-surface-bright) 58%, rgb(12 22 18 / 0.38));
+    backdrop-filter: blur(16px) saturate(140%);
+    border-color: rgb(255 255 255 / 0.11);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  }
+  .hub.discover .card {
+    background: color-mix(in srgb, var(--md-surface-container-high) 66%, rgb(12 22 18 / 0.46));
+    backdrop-filter: blur(18px) saturate(145%);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 14px 30px -16px rgb(0 0 0 / 0.45);
+  }
+  .hub.discover .card:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 52%, rgb(255 255 255 / 0.22));
+  }
+
   .muted { color: var(--fg-3); font-size: 12px; }
   .results { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 28px; }
   .result-line { display: flex; justify-content: space-between; gap: 12px; margin: 0; padding: 14px 0 12px; font-size: 12px; color: var(--fg-2); }
@@ -1181,7 +1223,8 @@
     font-size: 11px; font-style: normal; line-height: 22px; white-space: nowrap;
   }
   .badges i.r2 { background: var(--md-primary-container); color: var(--md-on-primary-container); font-weight: 600; }
-  .badge-score { position: absolute; right: 8px; top: 8px; color: var(--md-primary); font-weight: 600; pointer-events: none; }
+  .ic-inline { display: inline-flex; align-items: center; gap: 6px; }
+  .badge-score { position: absolute; right: 8px; top: 8px; color: var(--md-primary); font-weight: 600; pointer-events: none; display: inline-flex; align-items: center; gap: 4px; }
   .stats { display: inline-flex; align-items: center; gap: 8px; }
   .score { color: var(--md-primary); }
   .empty { display: flex; align-items: center; flex-direction: column; justify-content: center; min-height: 280px; gap: 10px; text-align: center; color: var(--fg-3); }
@@ -1193,7 +1236,14 @@
   .back-link { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); font-size: 13px; }
   .back-link:hover { color: var(--md-primary); }
   .hero-two-col { display: grid; grid-template-columns: minmax(320px, 1.15fr) minmax(280px, 1fr); gap: 24px; align-items: start; }
-  .media-card { border-radius: 16px; overflow: hidden; background: var(--bg-1); border: 1px solid var(--line); }
+  .media-card {
+    border-radius: 20px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--bg-1) 76%, rgb(13 24 19 / 0.65));
+    backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 18px 40px -18px rgb(0 0 0 / 0.45);
+  }
   .viewport { position: relative; aspect-ratio: 16 / 9; background: #070b09; overflow: hidden; }
   .slide-zoom-btn { display: block; width: 100%; height: 100%; cursor: zoom-in; }
   .viewport img.main-slide, .viewport iframe { width: 100%; height: 100%; object-fit: cover; border: 0; display: block; }
@@ -1232,10 +1282,41 @@
   .dl-row { display: flex; gap: 10px; }
   .dl-main { height: 38px; padding: 0 20px; border-radius: 19px; font-size: 13.5px; }
 
-  .vote-card, .comments-card, .desc-card { padding: 18px 20px; border-radius: 16px; background: var(--bg-1); border: 1px solid var(--line); }
+  .vote-card, .comments-card, .desc-card {
+    position: relative;
+    padding: 18px 20px;
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--bg-1) 76%, rgb(13 24 19 / 0.62));
+    backdrop-filter: blur(20px) saturate(140%);
+    border: 1px solid rgb(255 255 255 / 0.09);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.11), 0 16px 36px -18px rgb(0 0 0 / 0.38);
+  }
   .vote-row { display: flex; flex-wrap: wrap; gap: 8px; }
-  .vote-chip { display: inline-flex; align-items: center; gap: 6px; height: 29px; padding: 0 12px; border-radius: 15px; background: var(--bg-2); border: 1px solid var(--line-strong); font-size: 12px; }
-  .vote-chip.voted { background: var(--md-primary-container); border-color: var(--md-primary); color: var(--md-on-primary-container); font-weight: 600; }
+  .vote-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 31px;
+    padding: 0 13px;
+    border-radius: 16px;
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    font-size: 12.5px;
+    transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .vote-chip:hover {
+    background: rgb(255 255 255 / 0.08);
+    border-color: rgb(255 255 255 / 0.18);
+    transform: translateY(-1px);
+  }
+  .vote-chip.voted {
+    background: color-mix(in srgb, var(--md-primary-container) 78%, transparent);
+    border-color: color-mix(in srgb, var(--md-primary) 65%, transparent);
+    color: var(--md-on-primary-container);
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  }
+  .vote-cnt { opacity: 0.78; font-size: 11.5px; }
 
   /* ---------- B 站同款评论区三件套（顶部主框 + 楼内独立 @回复框 + 下滑吸底主框） ---------- */
   .bottom-two-col { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 20px; align-items: start; }
@@ -1312,6 +1393,26 @@
   .c-tag { height: 17px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; line-height: 17px; background: var(--bg-3); color: var(--fg-2); }
   .c-tag.pin { background: var(--md-error-container); color: var(--md-on-error-container); }
   .c-tag.author { background: var(--md-primary); color: var(--md-on-primary); font-weight: 700; }
+  .c-tag.verified {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: color-mix(in srgb, #22c55e 16%, transparent);
+    color: #86efac;
+    border: 1px solid rgb(34 197 94 / 0.28);
+  }
+  .mini-green-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 5px rgb(34 197 94 / 0.8);
+  }
+  .like-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
   .c-body { margin: 6px 0 7px 44px; font-size: 13.5px; line-height: 1.72; white-space: pre-wrap; color: var(--fg); }
   .c-meta { display: flex; align-items: center; gap: 16px; margin-left: 44px; font-size: 12px; color: var(--fg-3); }
   .act-btn { color: var(--fg-3); transition: color var(--dur); }

@@ -20,7 +20,7 @@
   import Backdrop from './lib/components/Backdrop.svelte';
   import Welcome from './lib/components/Welcome.svelte';
   import { welcome, finishWelcome } from './lib/stores/welcome.svelte';
-  import { initTheme } from './lib/theme/theme.svelte';
+  import { initTheme, theme } from './lib/theme/theme.svelte';
   import { initCarousel } from './lib/theme/carousel.svelte';
   import { fly } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -134,7 +134,7 @@
   {#if app.error}<div class="connection-error" role="alert">{app.error} <button class="btn sm" onclick={() => { app.error = ''; void app.refresh(); }}>重新检查</button></div>{/if}
   <div class="body">
     <!-- 左侧导航栏已并进顶栏（TitleBar.svelte），Rail.svelte 暂时保留未用 -->
-    <main class:home={app.route === 'home' && app.ready}>
+    <main class:home={app.route === 'home' && app.ready} class:glass-wp={theme.look === 'wallpaper' && !!theme.wallpaper}>
       {#if app.ready}
         {#if app.route === 'home'}<Home />
         {:else if app.route === 'mods'}
@@ -175,6 +175,12 @@
   }
   /* 主页：内容区透明，直接压在清晰壁纸上 */
   main.home { background: transparent; border-color: transparent; }
+  /* 随壁纸液态通透模式：非主页内容岛采用 VisionOS 透景玻璃，不再黑乎乎一整块遮死壁纸 */
+  main.glass-wp:not(.home) {
+    background: color-mix(in srgb, var(--md-surface) calc(var(--veil) * 68%), transparent);
+    border-color: rgb(255 255 255 / 0.1);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  }
   .connection-error { padding: 8px 16px; color: var(--md-on-error-container); background: var(--md-error-container); border-radius: var(--r); font-size: 13px; overflow-wrap: anywhere; }
   .connection-error button { margin-left: 12px; }
   .loading { padding: 48px 36px; color: var(--fg-2); }

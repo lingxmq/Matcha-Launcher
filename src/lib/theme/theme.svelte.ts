@@ -26,8 +26,12 @@ interface ThemePrefs {
   video: string | null;
 }
 
-/** 内置外观预设：宣传片里那三张原创壁纸（promo-video/assets/gen 程序画的），配「随壁纸取色 + 深色」 */
+/** 内置外观预设：精选 4 款日系治愈液态玻璃主题壁纸 + 3 款极简风景壁纸，点一下即刻切换并自动提取 M3 主题色 */
 export const WALLPAPER_PRESETS = [
+  { id: 'rainy-cafe', name: '雨夜茶屋', file: '/wallpapers/rainy-cafe.jpg', thumb: '/wallpapers/rainy-cafe-thumb.jpg', mode: 'dark' },
+  { id: 'firefly-forest', name: '萤火森境', file: '/wallpapers/firefly-forest.jpg', thumb: '/wallpapers/firefly-forest-thumb.jpg', mode: 'dark' },
+  { id: 'starlit-rooftop', name: '星夜天台', file: '/wallpapers/starlit-rooftop.jpg', thumb: '/wallpapers/starlit-rooftop-thumb.jpg', mode: 'dark' },
+  { id: 'cozy-sanctuary', name: '微光安全屋', file: '/wallpapers/cozy-sanctuary.jpg', thumb: '/wallpapers/cozy-sanctuary-thumb.jpg', mode: 'dark' },
   { id: 'matcha', name: '抹茶山林', file: '/wallpapers/matcha.jpg', thumb: '/wallpapers/matcha-thumb.jpg', mode: 'dark' },
   { id: 'dusk', name: '黄昏小城', file: '/wallpapers/dusk.jpg', thumb: '/wallpapers/dusk-thumb.jpg', mode: 'dark' },
   { id: 'night', name: '月夜都市', file: '/wallpapers/night.jpg', thumb: '/wallpapers/night-thumb.jpg', mode: 'dark' },
@@ -263,7 +267,19 @@ export function initTheme() {
     apply();
     if (reload) void restoreWallpaper();
   });
-  void restoreWallpaper();
+  void restoreWallpaper().then(() => {
+    // 升级后若尚未设置过任何壁纸，默认启用治愈壁纸「雨夜茶屋」+ VisionOS 液态通透度 0.42
+    const initFlag = 'flare.theme.healing_wp_inited_v1';
+    let alreadyInited = true;
+    try {
+      alreadyInited = !!localStorage.getItem(initFlag);
+      if (!alreadyInited) localStorage.setItem(initFlag, '1');
+    } catch { /* ignore */ }
+    if (!alreadyInited && !theme.wallpaper) {
+      theme.veil = 0.42;
+      void applyWallpaperPreset('rainy-cafe').catch(() => {});
+    }
+  });
 }
 
 export function setLook(look: WindowLook) {

@@ -16,9 +16,11 @@
   import Server from '@lucide/svelte/icons/server';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import Cog from '@lucide/svelte/icons/settings';
+  import UserRound from '@lucide/svelte/icons/user-round';
   import Toggle from './Toggle.svelte';
   import FriendServers from './FriendServers.svelte';
   import CommunityAvatar from './CommunityAvatar.svelte';
+  import WallpaperQuickSwitch from './WallpaperQuickSwitch.svelte';
   import { app } from '../stores/app.svelte';
   import { communityAccount } from '../stores/community-account.svelte';
   import { steam, loadSteamProfile } from '../stores/steam.svelte';
@@ -37,9 +39,9 @@
       ? (accUser.steam_bound && accUser.name_mode === 'steam_name' && accUser.steam_persona_name
           ? accUser.steam_persona_name
           : accUser.nickname)
-      : '我的 / 登录',
+      : '登录 / 注册',
   );
-  const accAvatar = $derived(accUser?.avatar ?? steam.profile?.avatar ?? 'preset:bill');
+  const accAvatar = $derived(accUser?.avatar ?? 'avatar:default');
   onMount(() => {
     void loadSteamProfile();
     if (!desktop) return;
@@ -135,11 +137,16 @@
       data-sfx="tab"
       onclick={() => (app.route = 'account')}
     >
-      <CommunityAvatar avatar={accAvatar} name={accName} size={21} online={!!accUser} />
+      {#if accUser}
+        <CommunityAvatar avatar={accAvatar} name={accName} size={21} online />
+      {:else}
+        <span class="guest-ic"><UserRound size={13} strokeWidth={2} /></span>
+      {/if}
       <span class="acc-name">{accName}</span>
       {#if accUser}<i class="acc-lv mono">Lv.{accUser.trust_level}</i>{/if}
     </button>
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
+    <WallpaperQuickSwitch />
     <button class="tb" class:on={app.agentOpen} title="茶茶（Ctrl+K）" aria-label="茶茶" data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)}><Sparkles size={15} /></button>
     <button class="tb" class:on={app.route === 'settings'} title="设置" aria-label="设置" data-sfx="tab" onclick={() => (app.route = 'settings')}><Cog size={15} /></button>
     <div class="sound">
@@ -234,6 +241,11 @@
   .acc-pill:hover { background: var(--bg-2); border-color: var(--line-strong); }
   .acc-pill.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); border-color: color-mix(in srgb, var(--md-primary) 45%, transparent); font-weight: 600; }
   .acc-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .guest-ic {
+    width: 21px; height: 21px; border-radius: 50%; display: grid; place-items: center;
+    background: color-mix(in srgb, var(--md-primary-container) 55%, rgb(255 255 255 / 0.06));
+    color: var(--md-primary); flex: none;
+  }
   .acc-lv {
     height: 18px; padding: 0 6px; border-radius: 9px; font-style: normal; font-size: 10.5px; line-height: 18px;
     background: color-mix(in srgb, var(--md-primary-container) 85%, transparent); color: var(--md-on-primary-container); flex: none;

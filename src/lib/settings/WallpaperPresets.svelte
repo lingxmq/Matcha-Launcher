@@ -34,7 +34,7 @@
   .presets { margin: 16px 0 0; padding: 0; min-width: 0; border: 0; }
   legend { display: flex; align-items: baseline; gap: 8px; padding: 0; margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--fg-2); }
   legend span { font-size: 12px; font-weight: 400; color: var(--fg-4); }
-  .options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .options { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 12px; }
   .choice { min-width: 0; padding: 0; text-align: left; cursor: pointer; }
   .choice:disabled { cursor: default; }
   .sample { position: relative; display: block; height: clamp(60px, 7vw, 80px); border-radius: 11px; overflow: hidden;

@@ -78,8 +78,11 @@
           onload={(e) => ready(e, l.id)} onerror={() => broken(l.id)} ontransitionend={(e) => settled(e, l.id)} />
       {/each}
     </div>
-  {:else if !home && theme.look === 'wallpaper' && ambient}
-    <div class="wp soft" style="background-image:url({ambient})"></div>
+  {:else if !home && theme.look === 'wallpaper' && (theme.wallpaper || ambient)}
+    <div
+      class="wp glass-scene"
+      style="background-image:url({theme.wallpaper || ambient});filter:blur({Math.round(2 + theme.veil * 10)}px) saturate(1.12);"
+    ></div>
   {:else}
     <div class="wp sky"></div>
   {/if}
@@ -94,6 +97,11 @@
   .backdrop.photo { background: #151a18; }
   .wp { position: absolute; inset: 0; background-size: cover; background-position: center 12%; }
   .soft { inset: -4%; }
+  .glass-scene {
+    inset: -3%;
+    transition: filter 320ms cubic-bezier(0.16, 1, 0.3, 1), background-image 360ms ease;
+    transform: translateZ(0);
+  }
   .clear { transform: translate3d(calc(var(--bx) * -10px), calc(var(--by) * -6px), 0) scale(1.04); transition: transform 1.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
   @media (prefers-reduced-motion: reduce) { .clear { transform: scale(1.04); } }
   .vid { width: 100%; height: 100%; object-fit: cover; object-position: center 12%; }

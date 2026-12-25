@@ -15,8 +15,12 @@
   import Upload from '@lucide/svelte/icons/upload';
   import Copy from '@lucide/svelte/icons/copy';
   import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Eye from '@lucide/svelte/icons/eye';
+  import ThumbsUp from '@lucide/svelte/icons/thumbs-up';
+  import UserRound from '@lucide/svelte/icons/user-round';
   import Toggle from '../components/Toggle.svelte';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
+  import RichCommentText from '../components/RichCommentText.svelte';
   import {
     AVATAR_PRESETS,
     bindSecurityEmail,
@@ -47,7 +51,7 @@
   let password = $state('');
   let nickname = $state('');
   let code = $state('');
-  let registerAvatar = $state('preset:bill');
+  let registerAvatar = $state('avatar:default');
   let devCodeHint = $state('');
   let cooldown = $state(0);
   let busy = $state(false);
@@ -81,7 +85,7 @@
         : u.nickname;
     return {
       displayName,
-      avatar: u.avatar || 'preset:bill',
+      avatar: u.avatar || 'avatar:default',
       trustLevel: u.trust_level,
       steamVerified: u.steam_bound && u.show_steam_verified,
       playtime: u.steam_bound && u.show_l4d2_playtime && u.l4d2_playtime_minutes > 0 ? playtimeHours : null,
@@ -127,11 +131,14 @@
     if (busy) return;
     busy = true;
     try {
+      const autoNick =
+        nickname.trim() ||
+        `玩家_${String(Math.floor(1000 + Math.random() * 9000))}`;
       const res = await registerByEmail({
         email: email.trim(),
         code: code.trim(),
         password,
-        nickname: nickname.trim(),
+        nickname: autoNick,
         avatar: registerAvatar,
       });
       acceptCommunityLogin(res.data.access_token, res.data.user);
@@ -360,7 +367,7 @@
             {#if steam.profile?.avatar}
               <CommunityAvatar avatar={steam.profile.avatar} name={steam.profile.personaName} size={52} online={steam.profile.online !== false} />
             {:else}
-              <CommunityAvatar avatar="preset:bill" name={steam.profile?.personaName ?? 'Steam'} size={52} online />
+              <CommunityAvatar avatar="avatar:default" name={steam.profile?.personaName ?? 'Steam'} size={52} online />
             {/if}
             <div class="ls-meta">
               <div class="ls-title">
@@ -397,34 +404,18 @@
 
         {#if authTab === 'register'}
           <form class="auth-form" onsubmit={handleRegister}>
-            <div class="reg-avatar-pick">
-              <button type="button" class="av-pick-trigger" onclick={() => (avatarModalOpen = true)} title="点击更换初始头像">
-                <CommunityAvatar avatar={registerAvatar} name={nickname || '新'} size={56} />
-                <span class="cam-badge"><Camera size={12} /></span>
-              </button>
-              <div>
-                <b>选择你的初始头像与昵称</b>
-                <p class="muted">点击左侧头像可切换 8 款求生角色徽章或上传自定义图片</p>
-              </div>
-            </div>
-
-            <label class="field">
-              <span>社区昵称</span>
-              <input bind:value={nickname} required minlength="2" maxlength="32" placeholder="2~32 位自定义昵称（如：南宁开黑老比尔）" />
-            </label>
-
             <label class="field">
               <span>邮箱地址</span>
               <div class="input-icon">
                 <Mail size={15} />
-                <input type="email" bind:value={email} required placeholder="name@example.com（无需手机号）" />
+                <input type="email" bind:value={email} required placeholder="请输入常用邮箱（无需手机号）" />
               </div>
             </label>
 
             <label class="field">
-              <span>6 位邮箱验证码</span>
+              <span>邮箱验证码</span>
               <div class="code-row">
-                <input bind:value={code} required maxlength="6" class="mono" placeholder="输入 6 位数字验证码" />
+                <input bind:value={code} required maxlength="6" class="mono" placeholder="输入 6 位验证码" />
                 <button
                   type="button"
                   class="btn"
@@ -443,15 +434,23 @@
             </label>
 
             <label class="field">
-              <span>设置登录密码</span>
+              <span>设置密码</span>
               <div class="input-icon">
                 <Lock size={15} />
-                <input type="password" bind:value={password} required minlength="8" maxlength="64" placeholder="至少 8 位字符，支持后续网页端独立登录" />
+                <input type="password" bind:value={password} required minlength="8" maxlength="64" placeholder="设置 8 位以上登录密码" />
+              </div>
+            </label>
+
+            <label class="field">
+              <span>昵称 <i class="opt-tag">选填</i></span>
+              <div class="input-icon">
+                <UserRound size={15} />
+                <input bind:value={nickname} maxlength="32" placeholder="留空自动生成默认昵称，注册后可随时修改" />
               </div>
             </label>
 
             <button type="submit" class="btn primary submit-btn" disabled={busy}>
-              {busy ? '正在创建账号…' : '立即完成邮箱注册'}
+              {busy ? '正在创建账号…' : '立即注册'}
             </button>
           </form>
         {:else if authTab === 'login'}
@@ -531,8 +530,8 @@
           {:else}
             <div class="name-line">
               <h1>{u.nickname}</h1>
-              <span class="lv-pill mono">Lv.{u.trust_level} {u.trust_level >= 1 ? '认证幸存者' : '新进玩家'}</span>
-              {#if u.is_verified_creator}<span class="creator-pill">✓ 认证地图作者</span>{/if}
+              <span class="lv-pill mono"><i class="status-dot-sm"></i>Lv.{u.trust_level} {u.trust_level >= 1 ? '认证玩家' : '社区成员'}</span>
+              {#if u.is_verified_creator}<span class="creator-pill">认证作者</span>{/if}
               <button type="button" class="icon-edit" onclick={startEditProfile} title="修改昵称与个性签名">
                 <Pencil size={13} />编辑资料
               </button>
@@ -585,7 +584,7 @@
             </div>
           </div>
           {#if u.steam_bound}
-            <span class="bound-pill">✓ 已绑定 Steam</span>
+            <span class="bound-pill"><i class="status-dot-sm"></i>已关联 Steam</span>
           {:else}
             <button type="button" class="btn sm primary" disabled={busy} onclick={handleDesktopSteamSync}>
               <Gamepad2 size={14} />一键绑定本机 Steam
@@ -609,8 +608,9 @@
         </div>
 
         <div class="security-strip">
-          <div>
-            <b>🔐 账号双轨安全状态：</b>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <ShieldCheck size={14} style="color:var(--md-primary);flex:none;" />
+            <b>账号安全状态：</b>
             {#if !u.email_verified}
               <span class="warn-txt">当前仅通过 Steam 登录，建议补绑邮箱与密码以支持网页端独立登录</span>
             {:else}
@@ -640,12 +640,14 @@
       <!-- 右侧：4 个细粒度对外展示隐私开关 + 实时名片预览 -->
       <section class="privacy-card">
         <div class="priv-preview">
-          <span class="muted" style="font-size:11px;">👀 评论区对外名片实时预览：</span>
+          <span class="muted" style="font-size:11px;display:inline-flex;align-items:center;gap:5px;">
+            <Eye size={12} />评论区对外名片实时预览：
+          </span>
           {#if publicPreview}
             <div class="preview-chip-row">
               <CommunityAvatar avatar={publicPreview.avatar} name={publicPreview.displayName} size={28} />
               <b>{publicPreview.displayName}</b>
-              {#if publicPreview.steamVerified}<span class="mini-badge">✓ 已认证</span>{/if}
+              {#if publicPreview.steamVerified}<span class="mini-badge emerald">已认证</span>{/if}
               {#if publicPreview.playtime}<span class="mini-badge mono">{publicPreview.playtime}h</span>{/if}
               <span class="mini-badge" class:emerald={publicPreview.profilePublic}>
                 {publicPreview.profilePublic ? '主页公开' : 'Steam主页已隐藏'}
@@ -676,7 +678,7 @@
 
         <div class="priv-row">
           <div>
-            <b>展示「✓ 已认证」徽章</b>
+            <b>展示认证玩家标识</b>
             <p class="muted">证明真实求生玩家身份</p>
           </div>
           <Toggle
@@ -742,7 +744,9 @@
                 </div>
                 <div class="fav-body">
                   <b>{m.title_zh}</b>
-                  <span class="muted">{m.title_en} · 👍 {Math.round(m.rank_score * 100)}%</span>
+                  <span class="muted" style="display:inline-flex;align-items:center;gap:4px;">
+                    {m.title_en} · <ThumbsUp size={11} /> {Math.round(m.rank_score * 100)}%
+                  </span>
                 </div>
               </button>
             {/each}
@@ -801,9 +805,11 @@
                 <div>
                   <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
                     <b>《{cm.mod_title}》</b>
-                    <span class="muted mono" style="font-size:11.5px;">{cm.created_at} · 👍 {cm.like_count}</span>
+                    <span class="muted mono" style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px;">
+                      {cm.created_at} · <ThumbsUp size={11} /> {cm.like_count}
+                    </span>
                   </div>
-                  <p style="margin:0;color:var(--fg-2);">{cm.content}</p>
+                  <p style="margin:0;color:var(--fg-2);"><RichCommentText text={cm.content} size={19} /></p>
                 </div>
                 <button type="button" class="btn sm ghost" onclick={() => jumpToCommunityMod(cm.mod_id)}>
                   查看原帖<ExternalLink size={12} />
@@ -822,7 +828,7 @@
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) avatarModalOpen = false; }} onkeydown={() => {}}>
     <div class="modal-box">
       <div class="modal-head">
-        <h3>🎨 选择个人头像</h3>
+        <h3 style="display:inline-flex;align-items:center;gap:7px;"><Camera size={16} />更换个人头像</h3>
         <button type="button" class="btn sm ghost" onclick={() => (avatarModalOpen = false)}>✕</button>
       </div>
 
@@ -845,13 +851,14 @@
         </label>
       </div>
 
-      <div class="muted" style="font-size:12px;margin:12px 0 8px;">求生之路 2 幸存者主题预设头像：</div>
+      <div class="muted" style="font-size:12px;margin:12px 0 8px;">精选极简治愈系预设头像：</div>
       <div class="preset-grid">
-        {#each AVATAR_PRESETS as p (p.id)}
+        {#each AVATAR_PRESETS as p, idx (p.id)}
           {@const curAv = u ? u.avatar : registerAvatar}
           <button
             type="button"
             class="preset-item"
+            style:--stagger="{idx * 24}ms"
             class:selected={curAv === p.id}
             onclick={() => pickAvatar(p.id)}
           >
@@ -870,7 +877,7 @@
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) bindEmailModalOpen = false; }} onkeydown={() => {}}>
     <div class="modal-box">
       <div class="modal-head">
-        <h3>🔐 绑定安全邮箱与独立登录密码</h3>
+        <h3 style="display:inline-flex;align-items:center;gap:7px;"><ShieldCheck size={16} />绑定安全邮箱与独立登录密码</h3>
         <button type="button" class="btn sm ghost" onclick={() => (bindEmailModalOpen = false)}>✕</button>
       </div>
       <form class="auth-form" onsubmit={submitBindEmail}>
@@ -929,12 +936,53 @@
   }
   .steam-hero-card,
   .email-auth-card {
+    position: relative;
+    overflow: hidden;
     padding: 24px;
-    border-radius: 18px;
-    background: var(--bg-1);
-    border: 1px solid var(--line);
+    border-radius: 22px;
+    background: color-mix(in srgb, var(--bg-1) 76%, rgb(14 26 21 / 0.65));
+    backdrop-filter: blur(22px) saturate(145%);
+    -webkit-backdrop-filter: blur(22px) saturate(145%);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.13),
+      0 20px 44px -18px rgb(0 0 0 / 0.45);
     display: flex;
     flex-direction: column;
+  }
+  /* Magic UI 顶部呼吸流光边线 Border Beam */
+  .steam-hero-card::before,
+  .email-auth-card::before,
+  .xhh-hero-card::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -30%;
+    width: 60%;
+    height: 1.5px;
+    background: linear-gradient(90deg, transparent, rgb(110 231 183 / 0.85), transparent);
+    animation: border-beam-glide 6.5s ease-in-out infinite;
+    pointer-events: none;
+  }
+  @keyframes border-beam-glide {
+    0%, 100% { transform: translateX(0%); opacity: 0.35; }
+    50% { transform: translateX(185%); opacity: 0.95; }
+  }
+  .opt-tag {
+    font-style: normal;
+    font-size: 11px;
+    color: var(--fg-3);
+    margin-left: 4px;
+  }
+  .status-dot-sm {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 6px rgb(34 197 94 / 0.8);
+    margin-right: 5px;
+    vertical-align: middle;
   }
   .pill-kicker {
     display: inline-flex;
@@ -1015,15 +1063,6 @@
     flex-direction: column;
     gap: 12px;
   }
-  .reg-avatar-pick {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
-  }
   .av-pick-trigger {
     position: relative;
     display: inline-flex;
@@ -1079,12 +1118,16 @@
   .link-btn { color: var(--md-primary); font-weight: 600; text-decoration: underline; }
   .submit-btn { height: 38px; margin-top: 4px; font-size: 13.5px; }
 
-  /* ---------- 小黑盒「我的」个人主页 ---------- */
+  /* ---------- 小黑盒「我的」个人主页（液态通透玻璃 + Border Beam） ---------- */
   .xhh-hero-card {
-    padding: 20px 22px 14px;
-    border-radius: 18px;
-    background: linear-gradient(135deg, color-mix(in srgb, var(--md-primary-container) 36%, var(--bg-1)), var(--bg-1) 62%);
-    border: 1px solid var(--line);
+    position: relative;
+    overflow: hidden;
+    padding: 22px 24px 16px;
+    border-radius: 22px;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--md-primary-container) 34%, rgb(15 28 22 / 0.72)), color-mix(in srgb, var(--bg-1) 76%, transparent) 65%);
+    backdrop-filter: blur(22px) saturate(145%);
+    border: 1px solid rgb(255 255 255 / 0.11);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 18px 40px -18px rgb(0 0 0 / 0.42);
   }
   .xhh-top-row {
     display: flex;
@@ -1163,9 +1206,11 @@
   .privacy-card,
   .xhh-bottom-panel {
     padding: 18px 20px;
-    border-radius: 16px;
-    background: var(--bg-1);
-    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--bg-1) 76%, rgb(14 25 20 / 0.62));
+    backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid rgb(255 255 255 / 0.09);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
   }
   .gb-header {
     display: flex;
@@ -1370,10 +1415,16 @@
     max-height: 86vh;
     overflow-y: auto;
     padding: 20px 22px;
-    border-radius: 18px;
-    background: var(--bg-1);
-    border: 1px solid var(--line-strong);
-    box-shadow: 0 24px 60px -16px rgb(0 0 0 / 0.65);
+    border-radius: 22px;
+    background: color-mix(in srgb, var(--bg-1) 84%, rgb(14 25 20 / 0.85));
+    backdrop-filter: blur(24px) saturate(150%);
+    border: 1px solid rgb(255 255 255 / 0.13);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.15), 0 26px 64px -16px rgb(0 0 0 / 0.68);
+    animation: modal-curtain 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes modal-curtain {
+    from { opacity: 0; filter: blur(6px); transform: translateY(10px) scale(0.96); }
+    to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
   }
   .modal-head {
     display: flex;
@@ -1416,14 +1467,21 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 4px;
-    padding: 10px 6px;
-    border-radius: 12px;
-    background: var(--bg);
-    border: 1px solid var(--line-soft);
+    gap: 5px;
+    padding: 11px 6px;
+    border-radius: 14px;
+    background: rgb(255 255 255 / 0.03);
+    border: 1px solid rgb(255 255 255 / 0.07);
     text-align: center;
+    transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), border-color 160ms ease, background 160ms ease;
+    animation: preset-rise 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation-delay: var(--stagger, 0ms);
   }
-  .preset-item:hover { border-color: var(--line-strong); }
+  .preset-item:hover { border-color: rgb(255 255 255 / 0.22); transform: translateY(-2px); }
+  @keyframes preset-rise {
+    from { opacity: 0; transform: translateY(6px) scale(0.94); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
   .preset-item.selected {
     border-color: var(--md-primary);
     background: color-mix(in srgb, var(--md-primary-container) 35%, var(--bg));

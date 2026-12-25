@@ -140,19 +140,38 @@ export interface AvatarPreset {
   bg1: string;
   bg2: string;
   accent: string;
-  glyph: string;
+  imgSrc?: string;
+  svgKind: 'beam' | 'matcha_img';
 }
 
 export const AVATAR_PRESETS: AvatarPreset[] = [
-  { id: 'preset:bill', name: '老比尔 Bill', role: '绿色贝雷帽老兵', bg1: '#1d4030', bg2: '#0d1f17', accent: '#7cf3b8', glyph: '🎖️' },
-  { id: 'preset:zoey', name: '佐伊 Zoey', role: '恐怖片狂热少女', bg1: '#4d202d', bg2: '#220e14', accent: '#ff9eb5', glyph: '🎬' },
-  { id: 'preset:coach', name: '教练 Coach', role: '芝士汉堡战神', bg1: '#3c2952', bg2: '#1a1126', accent: '#d8b4ff', glyph: '🍔' },
-  { id: 'preset:nick', name: '尼克 Nick', role: '白西装赌徒', bg1: '#1f354d', bg2: '#0e1824', accent: '#9ed2ff', glyph: '🃏' },
-  { id: 'preset:ellis', name: '艾利斯 Ellis', role: '汽修厂故事王', bg1: '#4a3818', bg2: '#211809', accent: '#ffd97d', glyph: '🔧' },
-  { id: 'preset:rochelle', name: '罗雪儿 Rochelle', role: '战地新闻导播', bg1: '#47243b', bg2: '#1f0f1a', accent: '#ffb3e6', glyph: '🎙️' },
-  { id: 'preset:francis', name: '弗朗西斯 Francis', role: '重机车硬汉', bg1: '#2b323b', bg2: '#13171c', accent: '#b8c7d9', glyph: '🏍️' },
-  { id: 'preset:louis', name: '路易斯 Louis', role: '止痛药乐观派', bg1: '#1a3f45', bg2: '#0b1c1f', accent: '#7debf5', glyph: '💊' },
+  { id: 'avatar:matcha_girl', name: '抹茶猫耳娘', role: 'Matcha 同系治愈风', bg1: '#1e3c30', bg2: '#0f2019', accent: '#6ee7b7', imgSrc: '/avatars/matcha-girl.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:mint_gamer', name: '薄荷耳机娘', role: '星眸无线耳机', bg1: '#193b42', bg2: '#0d1f24', accent: '#5eead4', imgSrc: '/avatars/mint-gamer.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:cream_neko', name: '茶铃奶油猫', role: '治愈绒毛萌宠', bg1: '#3d2b24', bg2: '#1d1410', accent: '#fdba74', imgSrc: '/avatars/cream-neko.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:cozy_shiba', name: '暖阳柴犬', role: '耳机开黑小柴', bg1: '#42301d', bg2: '#1f160d', accent: '#fcd34d', imgSrc: '/avatars/cozy-shiba.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:night_hoodie', name: '微光少年', role: '高赞极简二次元', bg1: '#1e2c3d', bg2: '#0f1722', accent: '#93c5fd', imgSrc: '/avatars/night-hoodie.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:mochi_spirit', name: '森系茶团子', role: '新芽微光精灵', bg1: '#1d3f2a', bg2: '#0e2015', accent: '#86efac', imgSrc: '/avatars/mochi-spirit.webp', svgKind: 'matcha_img' },
+  { id: 'avatar:matcha', name: '官方看板娘', role: 'Matcha 原版图标', bg1: '#243f35', bg2: '#13221c', accent: '#86efac', imgSrc: '/matcha.png', svgKind: 'matcha_img' },
+  { id: 'avatar:beam', name: 'Beam 几何', role: 'GitHub 6.6k⭐ 风格', bg1: '#234a3c', bg2: '#122620', accent: '#6ee7b7', svgKind: 'beam' },
 ];
+
+export const LEGACY_PRESET_MAP: Record<string, string> = {
+  'avatar:default': 'avatar:matcha_girl',
+  'preset:bill': 'avatar:matcha_girl',
+  'preset:zoey': 'avatar:cream_neko',
+  'preset:coach': 'avatar:cozy_shiba',
+  'preset:nick': 'avatar:night_hoodie',
+  'preset:ellis': 'avatar:mint_gamer',
+  'preset:rochelle': 'avatar:matcha',
+  'preset:francis': 'avatar:beam',
+  'preset:louis': 'avatar:mochi_spirit',
+  'avatar:shiba': 'avatar:cozy_shiba',
+  'avatar:cat': 'avatar:cream_neko',
+  'avatar:headset': 'avatar:mint_gamer',
+  'avatar:bear': 'avatar:cozy_shiba',
+  'avatar:astro': 'avatar:night_hoodie',
+  'avatar:sprout': 'avatar:mochi_spirit',
+};
 
 const API_KEY = 'matcha.communityApiBase';
 const TOKEN_KEY = 'matcha.communityToken';
@@ -301,7 +320,7 @@ export async function registerByEmail(payload: {
   email: string;
   code: string;
   password: string;
-  nickname: string;
+  nickname?: string;
   avatar?: string;
 }) {
   return apiRequest<{ access_token: string; user: CommunityPrivateProfile }>('/api/v1/auth/email/register', {
