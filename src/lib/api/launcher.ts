@@ -30,11 +30,18 @@ export interface LauncherBehavior {
 export interface UpdateInfo {
   current: string;
   latest: string;
+  minSupportedVersion?: string;
   hasUpdate: boolean;
-  /** 发布页 */
+  forceUpdate?: boolean;
+  /** 发布页或高速下载直链 */
   url?: string;
+  downloadUrl?: string;
+  portableUrl?: string;
+  sha256?: string;
+  fileSizeBytes?: number;
   notes?: string;
   publishedAt?: string;
+  source?: 'matchamods' | 'github-fork';
   checkedAt: string;
 }
 

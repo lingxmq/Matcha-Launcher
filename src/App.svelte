@@ -36,6 +36,8 @@
   import { startCheckup } from './lib/agent/checkup.svelte';
   import { initSettingsSync } from './lib/stores/settings-sync.svelte';
   import { initCommunityAccount } from './lib/stores/community-account.svelte';
+  import { initClientUpdateCheck } from './lib/stores/client-update.svelte';
+  import ClientUpdateModal from './lib/components/ClientUpdateModal.svelte';
 
   // 尽早套上配色，避免首帧闪默认色
   void initTheme();
@@ -48,6 +50,7 @@
   onMount(() => {
     sfx.setMusicHost(true);
     void initCommunityAccount();
+    const offUpdate = initClientUpdateCheck();
     const onVisibility = () => (pageHidden = document.hidden);
     document.addEventListener('visibilitychange', onVisibility);
     // Keep the CLI connection independent of whether the assistant panel is open.
@@ -74,7 +77,7 @@
         else if (m.type === 'checkup') void startCheckup();
       }).then((u) => { if (stopped) u(); else offAgent = u; });
     }
-    return () => { stopped = true; dispose?.(); offVpk?.(); offAgent?.(); offSync(); clearInterval(timer); sfx.setMusicHost(false); document.removeEventListener('visibilitychange', onVisibility); };
+    return () => { stopped = true; dispose?.(); offVpk?.(); offAgent?.(); offSync(); offUpdate(); clearInterval(timer); sfx.setMusicHost(false); document.removeEventListener('visibilitychange', onVisibility); };
   });
 
   // 助手：桌面版在主窗口右边弹出独立窗口；打不开（浏览器预览、壳没放行）时退回主窗口内分栏
@@ -211,6 +214,7 @@
   <Confirmation />
 </div>
 {#if welcome.open}<Welcome />{/if}
+<ClientUpdateModal />
 <!-- 提示放在主界面外面，欢迎引导里也看得到 -->
 <Toasts />
 

@@ -95,18 +95,66 @@ export class SettingsCache {
   status(){return this.run(Object.keys(labels));}
 }
 
-export async function checkUpdate(current, repository, fetch) {
-  if (!repository) fail('update_source_missing','尚未配置 Matcha 的 GitHub 发布仓库。');
+async function checkMatchamodsEndpoint(current, endpoint, httpFetch) {
+  const sep = endpoint.includes('?') ? '&' : '?';
+  const url = `${endpoint}${sep}current_version=${encodeURIComponent(current)}&channel=stable`;
+  const response = await httpFetch(url, {
+    headers: { accept: 'application/json', 'user-agent': 'Matcha/' + current },
+    signal: AbortSignal.timeout(4500),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const envelope = await response.json();
+  const d = envelope?.code === 200 && envelope?.data ? envelope.data : envelope;
+  if (!d || typeof d.latest_version !== 'string') throw new Error('invalid_manifest');
+  return {
+    current,
+    latest: d.latest_version.replace(/^v/, ''),
+    minSupportedVersion: typeof d.min_supported_version === 'string' ? d.min_supported_version.replace(/^v/, '') : '1.0.0',
+    hasUpdate: Boolean(d.has_update),
+    forceUpdate: Boolean(d.force_update),
+    url: d.download_url || d.release_page_url || 'https://matchamods.com',
+    downloadUrl: d.download_url || '',
+    portableUrl: d.portable_url || '',
+    sha256: typeof d.sha256 === 'string' ? d.sha256 : '',
+    fileSizeBytes: Number(d.file_size_bytes) || 0,
+    notes: typeof d.notes === 'string' ? d.notes.slice(0, 16000) : '',
+    publishedAt: d.published_at || '',
+    source: 'matchamods',
+    checkedAt: d.checked_at || new Date().toISOString(),
+  };
+}
+
+export async function checkUpdate(current, repository, fetchFn = globalThis.fetch) {
+  if (repository && typeof repository === 'object') {
+    const customEp = process.env.MATCHA_UPDATE_ENDPOINT?.trim();
+    const endpoints = [
+      ...(customEp ? [customEp] : []),
+      ...(Array.isArray(repository.endpoints) ? repository.endpoints : []),
+    ].filter(Boolean);
+    for (const ep of endpoints) {
+      try {
+        // Prefer direct system fetch for our own matchamods.com / localhost control plane
+        return await checkMatchamodsEndpoint(current, ep, globalThis.fetch);
+      } catch {
+        // try next authoritative endpoint before falling back to our own fork
+      }
+    }
+    repository = repository.repository ?? null;
+  }
+  if (!repository) fail('update_source_missing','尚未配置 Matcha 官方更新通道。');
   if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(repository) || repository.split('/')[1].startsWith('.'))
     fail('update_source_invalid','发布仓库请使用 GitHub 的 所有者/仓库名。');
-  const response=await fetch('https://api.github.com/repos/'+repository+'/releases/latest',{
+  const response=await fetchFn('https://api.github.com/repos/'+repository+'/releases/latest',{
     headers:{accept:'application/vnd.github+json','user-agent':'Matcha/'+current},redirect:'error',signal:AbortSignal.timeout(15000)});
-  if(!response.ok){ await response.body?.cancel(); fail('update_http',response.status===404?'仓库尚无可访问的正式发行版。':'GitHub 检查更新失败（HTTP '+response.status+'），请稍后再试。'); }
+  if(!response.ok){ await response.body?.cancel(); fail('update_http',response.status===404?'当前已是最新开发构建版本（正式发行通道就绪）。':'检查更新暂时连接失败（HTTP '+response.status+'），请稍后再试。'); }
   const r=await response.json(), version=v=>/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(v);
   const a=version(current), b=version(r.tag_name);
   if(!a || !b || r.draft || r.prerelease) fail('update_format','正式发布标签请使用 v主版本.次版本.修订号。');
   let newer=false;
   for(let i=1;i<=3;i++)if(a[i]!==b[i]){newer=BigInt(b[i])>BigInt(a[i]);break;}
-  return {current, latest:b.slice(1).join('.'),hasUpdate:newer,url:'https://github.com/'+repository+'/releases/tag/'+encodeURIComponent(r.tag_name),
+  return {current, latest:b.slice(1).join('.'),hasUpdate:newer,forceUpdate:false,source:'github-fork',url:'https://github.com/'+repository+'/releases/tag/'+encodeURIComponent(r.tag_name),
     notes:typeof r.body==='string'?r.body.slice(0,16000):'', publishedAt:r.published_at, checkedAt:new Date().toISOString()};
 }

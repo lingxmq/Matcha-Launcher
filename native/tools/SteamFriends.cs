@@ -5,10 +5,21 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
 using System.Web.Script.Serialization;
+
+[assembly: AssemblyTitle("Matcha Steam Presence Helper")]
+[assembly: AssemblyDescription("Read-only Left 4 Dead 2 friend server presence helper for Matcha Launcher")]
+[assembly: AssemblyConfiguration("Release")]
+[assembly: AssemblyCompany("MatchaMods")]
+[assembly: AssemblyProduct("Matcha Launcher")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 MatchaMods")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: ComVisible(false)]
 
 internal static class SteamFriends {
     const string Api = "steam_api64.dll";

@@ -23,6 +23,8 @@
   import WallpaperQuickSwitch from './WallpaperQuickSwitch.svelte';
   import { app } from '../stores/app.svelte';
   import { communityAccount } from '../stores/community-account.svelte';
+  import { clientUpdate } from '../stores/client-update.svelte';
+  import ArrowUpCircle from '@lucide/svelte/icons/circle-arrow-up';
   import { loadSteamProfile } from '../stores/steam.svelte';
   import { theme } from '../theme/theme.svelte';
   import { sfx } from '../sound/sfx.svelte';
@@ -100,6 +102,16 @@
 
   <div class="side right" data-tauri-drag-region>
   <div class="tools">
+    {#if clientUpdate.info?.hasUpdate}
+      <button
+        class="upd-top-pill"
+        title={`发现官方新版本 v${clientUpdate.info.latest}，点击查看更新内容与高速下载`}
+        onclick={() => (clientUpdate.modalOpen = true)}
+      >
+        <ArrowUpCircle size={13} />
+        <span>新版本 v{clientUpdate.info.latest}</span>
+      </button>
+    {/if}
     <button
       class="acc-pill"
       class:on={app.route === 'account'}
@@ -198,6 +210,12 @@
 
   /* 右侧工具和窗口按钮同一种样式：不加底，只在悬停时出底色；中间一道细线隔开 */
   .tools { display: flex; align-items: center; gap: 3px; padding-right: 6px; margin-right: 2px; border-right: 1px solid color-mix(in srgb, var(--md-on-surface) 18%, transparent); flex: none; }
+  .upd-top-pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; margin-right: 3px;
+    border-radius: 99px; font-size: 11.5px; font-weight: 600; color: #022c22; background: #34d399;
+    box-shadow: 0 0 12px rgb(52 211 153 / 0.45); transition: transform 150ms, background 150ms;
+  }
+  .upd-top-pill:hover { background: #6ee7b7; transform: translateY(-1px); }
   .acc-pill {
     display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 9px 0 5px;
     border-radius: 15px; background: color-mix(in srgb, var(--md-surface) 58%, rgb(16 32 24 / 0.45));

@@ -149,7 +149,7 @@ export class DesktopService extends EventEmitter {
     this.piFiles = new PiConfigFiles(this.piConfigDir, options.piEnv ?? process.env);
     this.settingsCache = new SettingsCache(this);
     this.appVersion = process.env.MATCHA_APP_VERSION || meta.version;
-    this.updateRepository = options.updateRepository ?? process.env.MATCHA_UPDATE_REPOSITORY ?? channel.repository;
+    this.updateRepository = options.updateRepository ?? process.env.MATCHA_UPDATE_REPOSITORY ?? channel;
     this.pluginMaintenancePlans = new Map();
     this.settingsFile = path.join(this.dataDir, 'settings.json');
     this.launchFile = path.join(this.dataDir, 'launch.json');

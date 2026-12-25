@@ -38,6 +38,16 @@
       "icons/icon.ico"
     ],
     "active": false,
+    "publisher": "MatchaMods",
+    "copyright": "Copyright (c) 2026 MatchaMods (matchamods.com)",
+    "shortDescription": "Matcha Left 4 Dead 2 Map Community & Mod Launcher",
+    "category": "Game",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese"]
+      }
+    },
     "resources": {
       "../media/home-relax.mp3": "media/home-relax.mp3",
       "../backend/core.mjs": "backend/core.mjs",

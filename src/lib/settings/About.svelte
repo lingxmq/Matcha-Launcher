@@ -3,27 +3,26 @@
   import { onMount } from 'svelte';
   import LoaderCircle from '@lucide/svelte/icons/loader-circle';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
-  import ExternalLink from '@lucide/svelte/icons/external-link';
+  import Download from '@lucide/svelte/icons/download';
+  import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Keys from '../components/Keys.svelte';
   import { desktop } from '../api/bridge';
-  import { launcherApi, type UpdateInfo } from '../api/launcher';
   import { appInfo, loadAppInfo } from '../stores/app-info.svelte';
+  import { checkClientUpdate, clientUpdate } from '../stores/client-update.svelte';
   import { app } from '../stores/app.svelte';
   import { browser } from '../browser/browser.svelte';
   import { showWelcome } from '../stores/welcome.svelte';
 
-  let update = $state<UpdateInfo | null>(null);
-  let checking = $state(false);
   let updateMissing = $state(!desktop);
-  onMount(() => { void loadAppInfo(); });
+  const update = $derived(clientUpdate.info);
+  const checking = $derived(clientUpdate.checking);
+  onMount(() => {
+    void loadAppInfo();
+    if (desktop && !clientUpdate.info) void checkClientUpdate(false);
+  });
 
   async function check() {
-    checking = true;
-    const r = await launcherApi.checkUpdate();
-    checking = false;
-    if (r.ok) update = r.value;
-    else if (r.missing) updateMissing = true;
-    else app.toast(r.error);
+    await checkClientUpdate(true);
   }
   function open(url: string) { browser.open(url); app.route = 'browser'; }
 
@@ -46,14 +45,19 @@
   <div class="card">
     <div class="line app">
       <img src="/matcha.png" alt="" width="40" height="40" />
-      <div class="lt"><b>Matcha<span class="w mono">v{appInfo.version}</span></b></div>
+      <div class="lt">
+        <b>Matcha 社区版<span class="w mono">v{appInfo.version}</span></b>
+        <span class="sub" style="display:inline-flex;align-items:center;gap:5px;color:#6ee7b7;">
+          <ShieldCheck size={13} />官方直连更新源（matchamods.com 权威版本通道）
+        </span>
+      </div>
     </div>
     <div class="line">
       <div class="lt"><b>检查更新{#if desktop && updateMissing}<span class="soon">即将支持</span>{/if}</b>
-        {#if update}<span class="sub">{update.hasUpdate ? `有新版本 v${update.latest}${update.publishedAt ? ` · ${new Date(update.publishedAt).toLocaleDateString()}` : ''}` : '已经是最新版本'}</span>{:else if !desktop}<span class="sub">桌面版可用</span>{/if}</div>
+        {#if update}<span class="sub">{update.hasUpdate ? `发现官方新版本 v${update.latest}${update.publishedAt ? ` · ${new Date(update.publishedAt).toLocaleDateString()}` : ''}` : `当前已是最新官方版本（v${update.current}）`}</span>{:else if !desktop}<span class="sub">桌面版可用</span>{:else}<span class="sub">自动同步官方最新发布版本与完整性校验</span>{/if}</div>
       <div class="row">
-        {#if update?.hasUpdate && update.url}<button class="btn primary" onclick={() => open(update!.url!)}><ExternalLink size={14} />查看新版本</button>{/if}
-        <button class="btn" disabled={updateMissing || checking} onclick={check}>{#if checking}<LoaderCircle size={14} class="spin" />{:else}<RefreshCw size={14} />{/if}检查</button>
+        {#if update?.hasUpdate}<button class="btn primary" onclick={() => (clientUpdate.modalOpen = true)}><Download size={14} />升级到 v{update.latest}</button>{/if}
+        <button class="btn" disabled={updateMissing || checking} onclick={check}>{#if checking}<LoaderCircle size={14} class="spin" />{:else}<RefreshCw size={14} />{/if}检查更新</button>
       </div>
     </div>
     {#if update?.hasUpdate && update.notes}<p class="note notes">{update.notes}</p>{/if}

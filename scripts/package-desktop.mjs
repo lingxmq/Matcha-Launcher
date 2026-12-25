@@ -71,9 +71,9 @@ async function packageDesktop() {
     path.join(piRoot, 'dist/bundle/cli.js'), path.join(project, 'backend/servers/matcha-steam-friends.exe'),
   ]) await fs.access(source);
 
-  // GitHub Actions supplies GITHUB_REPOSITORY; local builders can set the channel explicitly.
-  const repository = process.env.MATCHA_UPDATE_REPOSITORY || process.env.GITHUB_REPOSITORY;
-  if (repository && !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(repository)) throw new Error('Expected GitHub owner/repository');
+  // Authoritative update channel always points to our own matchamods.com release API + lingxmq fork (never upstream).
+  const repository = process.env.MATCHA_UPDATE_REPOSITORY || 'lingxmq/Matcha-Launcher';
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(repository)) throw new Error('Expected GitHub owner/repository');
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const releases = path.join(project, 'release');
   const target = outputDir ?? path.join(releases, `${appName}-${config.version}-${stamp}`);
@@ -85,7 +85,18 @@ async function packageDesktop() {
       filter: p => p !== path.join(project, 'backend/node_modules/xmlrpc/tmp') });
   };
   for (const [dest, source] of files) await copy(source, path.join(target, dest));
-  if (repository) await fs.writeFile(path.join(target, 'backend/desktop/release-channel.json'), JSON.stringify({ repository }));
+  await fs.writeFile(
+    path.join(target, 'backend/desktop/release-channel.json'),
+    JSON.stringify(
+      {
+        provider: 'matchamods',
+        endpoints: ['https://api.matchamods.com/api/v1/client/latest'],
+        repository,
+      },
+      null,
+      2,
+    ),
+  );
   await writePortableDocs(target, docs);
 
   await fs.writeFile(path.join(target, '恢复社区网络.cmd'),
