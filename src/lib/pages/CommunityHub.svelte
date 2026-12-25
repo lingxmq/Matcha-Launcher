@@ -20,15 +20,15 @@
   import { errorText } from '../api/bridge';
 
   const SORTS: [HubQuery['sort_by'], string][] = [
-    ['hot_score', '近7天综合热度'],
-    ['rank_score', '威尔逊口碑榜'],
-    ['valid_download_count', '24h去重下载最多'],
+    ['hot_score', '近期综合最热'],
+    ['rank_score', '玩家真实口碑榜'],
+    ['valid_download_count', '最多玩家下载'],
     ['updated_at', '最近更新'],
   ];
 
   const CHIPS: [string, string][] = [
     ['', '全部'],
-    ['r2', 'R2 零限速直链'],
+    ['r2', '高速直链'],
     ['zh', '自带汉化'],
     ['nodep', '零前置直装'],
   ];
@@ -82,7 +82,7 @@
 
   function hostingLabel(h: HubModSummary['hosting_type']) {
     if (h === 'original_hosted') return '平台首发';
-    if (h === 'r2_mirror') return 'R2 高速镜像';
+    if (h === 'r2_mirror') return '高速专线';
     return '工坊直连';
   }
 
@@ -126,9 +126,10 @@
     </div>
 
     <div class="filters">
-      <div class="seg" role="radiogroup" aria-label="品类">
-        <button class:on={query.category === 'map'} onclick={() => browse({ category: 'map', page: 1 })}>战役地图</button>
-        <button class:on={query.category === 'server_plugin'} onclick={() => browse({ category: 'server_plugin', page: 1 })}>服务器插件</button>
+      <div class="seg" role="radiogroup" aria-label="地图分类">
+        <button class:on={!query.tag} onclick={() => browse({ category: 'map', tag: '', page: 1 })}>全部地图</button>
+        <button class:on={query.tag === 'campaign'} onclick={() => browse({ category: 'map', tag: 'campaign', page: 1 })}>长流程战役</button>
+        <button class:on={query.tag === 'short'} onclick={() => browse({ category: 'map', tag: 'short', page: 1 })}>中短程爽图</button>
       </div>
 
       <nav class="cats" aria-label="快捷筛选">
@@ -155,8 +156,8 @@
     {:else if error}
       <div class="empty">
         <span class="empty-ic"><Sparkles size={22} strokeWidth={1.5} /></span>
-        <h2>正在等待连接社区服务</h2>
-        <p>本地或云端 <span class="mono">/api/v1/mods</span> 启动后，此处直接原生展示 R2 零限速镜像与威尔逊排雷榜；也可以一键打开完整 Web 排雷社区站体验。</p>
+        <h2>正在等待连接地图社区服务</h2>
+        <p>服务连接就绪后，此处直接展示精选战役地图、中文避坑攻略与高速断点续传下载；也可以一键打开社区网页体验。</p>
         <div class="empty-acts">
           <button class="btn" onclick={() => browse()}>重新连接</button>
           <button class="btn primary" onclick={() => openWebCommunity()}><ExternalLink size={14} />打开 Web 社区预览</button>
@@ -164,7 +165,7 @@
       </div>
     {:else if result}
       <div class="result-line">
-        <span>只读社区自建库（与创意工坊物理隔离至 <span class="mono">.matcha-library/hub/</span>）· 共 {result.total} 项</span>
+        <span>精选三方战役地图库（独立存放不与创意工坊冲突）· 共 {result.total} 张地图</span>
         <span class="muted mono">{result.page} / {totalPages}</span>
       </div>
       {#if !result.items.length}
