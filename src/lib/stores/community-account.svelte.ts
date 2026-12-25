@@ -7,6 +7,7 @@ import {
   type CommunityPrivateProfile,
   type CommunityUnreadSummary,
 } from '../api/community';
+import type { Route } from '../types';
 import { app } from './app.svelte';
 
 const EMPTY_UNREAD: CommunityUnreadSummary = {
@@ -22,6 +23,7 @@ export const communityAccount = $state<{
   user: CommunityPrivateProfile | null;
   pendingOpenModId: number | null;
   pendingCommentJump: { modId: number; commentId: number | null; rootCommentId: number | null } | null;
+  viewingUser: { userId?: number; nickname?: string; returnRoute: Route; returnLabel: string } | null;
   notificationsOpen: boolean;
   unread: CommunityUnreadSummary;
 }>({
@@ -30,6 +32,7 @@ export const communityAccount = $state<{
   user: null,
   pendingOpenModId: null,
   pendingCommentJump: null,
+  viewingUser: null,
   notificationsOpen: false,
   unread: { ...EMPTY_UNREAD },
 });
@@ -104,4 +107,40 @@ export function jumpToCommunityNotification(
   communityAccount.notificationsOpen = false;
   communityAccount.pendingCommentJump = { modId, commentId, rootCommentId };
   app.route = 'community';
+}
+
+export function openCommunityUserProfile(userId: number, returnLabel = '返回上一页') {
+  if (!userId) return;
+  const fallbackReturn: Route =
+    app.route === 'user-profile'
+      ? (communityAccount.viewingUser?.returnRoute ?? 'community')
+      : app.route;
+  const label =
+    app.route === 'user-profile'
+      ? (communityAccount.viewingUser?.returnLabel ?? returnLabel)
+      : returnLabel;
+  communityAccount.notificationsOpen = false;
+  communityAccount.viewingUser = { userId, returnRoute: fallbackReturn, returnLabel: label };
+  app.route = 'user-profile';
+}
+
+export function openCommunityUserByName(nickname: string, returnLabel = '返回上一页') {
+  const clean = nickname.trim().replace(/^@+/, '');
+  if (!clean) return;
+  const fallbackReturn: Route =
+    app.route === 'user-profile'
+      ? (communityAccount.viewingUser?.returnRoute ?? 'community')
+      : app.route;
+  const label =
+    app.route === 'user-profile'
+      ? (communityAccount.viewingUser?.returnLabel ?? returnLabel)
+      : returnLabel;
+  communityAccount.notificationsOpen = false;
+  communityAccount.viewingUser = { nickname: clean, returnRoute: fallbackReturn, returnLabel: label };
+  app.route = 'user-profile';
+}
+
+export function closeCommunityUserProfile() {
+  const backRoute = communityAccount.viewingUser?.returnRoute ?? 'community';
+  app.route = backRoute === 'user-profile' ? 'community' : backRoute;
 }

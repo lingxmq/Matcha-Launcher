@@ -1,6 +1,6 @@
 // 前端视图模型。字段命名即前端向后端（codex）要的数据契约，待架构会对齐后冻结。
 
-export type Route = 'home' | 'mods' | 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'discover-dll' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings' | 'account';
+export type Route = 'home' | 'mods' | 'community' | 'workshop' | 'bilibili' | 'gamemaps' | 'discover-dll' | 'browser' | 'downloads' | 'plugins' | 'servers' | 'settings' | 'account' | 'user-profile';
 
 export type LaunchMode = 'modded' | 'clean' | 'direct' | 'development';
 export interface LaunchConfiguration {
@@ -381,6 +381,28 @@ export interface ServerPlayer {
   score: number;
 }
 
+export interface ServerInspection {
+  addr: string;
+  connectAddr: string;
+  name: string;
+  gameDesc: string;
+  map: string;
+  mode: ServerMode;
+  modeId: string;
+  difficulty?: string;
+  players: number | null;
+  maxPlayers: number | null;
+  bots: number | null;
+  ping: number | null;
+  tags: string[];
+  vac: boolean | null;
+  password: boolean | null;
+  status: Server['status'];
+  error: string;
+  checkedAt: string | null;
+  playerList: ServerPlayer[] | null;
+}
+
 /** 服务器合集：有序的服务器 id。一台服务器最多在一个合集里，不在任何合集里的算「未分组」 */
 export interface ServerGroup {
   id: string;
@@ -636,4 +658,6 @@ export interface SteamProfile {
   avatar: string | null;
   /** Steam 客户端是否在运行且已登录；拿不到时省略 */
   online?: boolean;
+  /** 本机 Steam localconfig.vdf 记录的求生之路 2 (AppID 550) 累计真实游玩分钟数（纯本地只读，不触发 Steam 云同步） */
+  l4d2PlaytimeMinutes?: number;
 }

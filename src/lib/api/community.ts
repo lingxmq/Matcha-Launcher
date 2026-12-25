@@ -14,6 +14,7 @@ export interface HubModSummary {
   title_zh: string;
   title_en?: string;
   author_name?: string;
+  uploader?: PublicAuthorBadge | null;
   is_claimed?: boolean;
   summary?: string;
   cover_url?: string;
@@ -77,6 +78,38 @@ export interface PublicAuthorBadge {
   steam_verified_badge?: boolean;
   l4d2_playtime_hours?: number | null;
   steam_profile_public?: boolean;
+  steam_profile_url?: string | null;
+}
+
+export interface PublicUserSpace {
+  user_id: number;
+  display_name: string;
+  avatar?: string | null;
+  bio: string;
+  trust_level: number;
+  is_verified_creator: boolean;
+  steam_verified_badge: boolean;
+  l4d2_playtime_hours: number | null;
+  steam_profile_public: boolean;
+  steam_profile_url?: string | null;
+  joined_at?: string | null;
+  stats: {
+    uploaded_count: number;
+    favorites_count: number;
+    comments_count: number;
+    likes_received: number;
+  };
+  uploaded_mods: HubModSummary[];
+  favorite_mods: HubModSummary[];
+  recent_comments: {
+    id: number;
+    mod_id: number;
+    mod_title: string;
+    root_comment_id: number;
+    content: string;
+    like_count: number;
+    created_at: string;
+  }[];
 }
 
 export interface HubSubReply {
@@ -374,6 +407,20 @@ export async function unbindSteamAccount() {
 
 export async function fetchMyProfile() {
   const { data } = await apiRequest<CommunityPrivateProfile>('/api/v1/auth/me');
+  return data;
+}
+
+export async function fetchUserPublicProfile(userId: number): Promise<PublicUserSpace> {
+  const { data } = await apiRequest<PublicUserSpace>(`/api/v1/users/${userId}/profile`, { auth: false });
+  return data;
+}
+
+export async function fetchUserPublicProfileByName(nickname: string): Promise<PublicUserSpace> {
+  const clean = nickname.trim().replace(/^@+/, '');
+  const { data } = await apiRequest<PublicUserSpace>(
+    `/api/v1/users/by-name?nickname=${encodeURIComponent(clean)}`,
+    { auth: false },
+  );
   return data;
 }
 

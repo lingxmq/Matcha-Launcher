@@ -9,6 +9,7 @@ export function serverCommands(manager, changed) {
     ['server-state', () => manager.snapshot()],
     ['list-servers', () => manager.list()],
     ['discover-servers', p => manager.discovery.discover({ force: !!p?.force })],
+    ['inspect-server', p => manager.inspectAddress(p.address, p.connectAddr)],
     ['favorite-discovered-server', notify(p => manager.favoriteDiscovered(p))],
     ['friend-servers', () => manager.friends.list()],
     ['friend-server-info', p => manager.friends.detail(p.id)],

@@ -208,6 +208,31 @@ export class ServerManager {
     await Promise.all(wanted.map(e => this.queryOne(e)));
     return this.list();
   }
+  async inspectAddress(address, connectAddr) {
+    const { addr } = parseServerAddress(address);
+    const observed = await this.slot(() => this.probe({ addr }, { socketTimeout: 1800, attemptTimeout: 3600 }));
+    return {
+      addr,
+      connectAddr: observed.connectAddr ?? connectAddr ?? addr,
+      name: observed.name || addr,
+      gameDesc: observed.gameDesc || 'Left 4 Dead 2',
+      difficulty: observed.difficulty || '',
+      map: observed.map || '',
+      mode: observed.mode || '未知',
+      modeId: observed.modeId || '',
+      players: observed.players,
+      maxPlayers: observed.maxPlayers,
+      bots: observed.bots,
+      ping: observed.ping,
+      tags: observed.tags ?? [],
+      vac: observed.vac,
+      password: observed.password,
+      status: observed.status,
+      error: observed.error || '',
+      checkedAt: observed.checkedAt,
+      playerList: observed.playerList ?? null,
+    };
+  }
   async connectTarget(id, mode = 'development', settings) {
     const spec = launchSpec(mode, undefined, settings);
     let server;

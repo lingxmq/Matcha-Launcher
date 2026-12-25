@@ -13,6 +13,7 @@
   import Downloads from './lib/pages/Downloads.svelte';
   import Settings from './lib/pages/Settings.svelte';
   import Account from './lib/pages/Account.svelte';
+  import UserProfile from './lib/pages/UserProfile.svelte';
   import Plugins from './lib/pages/Plugins.svelte';
   import Servers from './lib/pages/Servers.svelte';
   import AgentPanel from './lib/agent/AgentPanel.svelte';
@@ -197,6 +198,7 @@
         {:else if app.route === 'downloads'}<Downloads />
         {:else if app.route === 'settings'}<Settings />
         {:else if app.route === 'account'}<Account />
+        {:else if app.route === 'user-profile'}<UserProfile />
         {:else if app.route === 'servers'}
           {#if app.capabilities.servers}<Servers />{:else}<PendingFeature title="服务器探测" detail="A2S 服务器探测与收藏功能待接入，实时人数和延迟将在收到探测结果后显示。" />{/if}
         {/if}

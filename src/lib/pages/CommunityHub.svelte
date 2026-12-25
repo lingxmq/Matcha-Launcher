@@ -1,6 +1,16 @@
 <script module lang="ts">
-  import type { HubQuery, HubSearchPage } from '../api/community';
-  let cache: { query: HubQuery; result: HubSearchPage; search: string; scroll: number } | null = null;
+  import type { HubModDetail, HubQuery, HubRootComment, HubSearchPage } from '../api/community';
+  let cache: {
+    query: HubQuery;
+    result: HubSearchPage;
+    search: string;
+    scroll: number;
+    detail?: HubModDetail | null;
+    comments?: HubRootComment[];
+    totalComments?: number;
+    detailScroll?: number;
+    slideIdx?: number;
+  } | null = null;
 </script>
 
 <script lang="ts">
@@ -11,6 +21,7 @@
   import Download from '@lucide/svelte/icons/download';
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
+  import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Star from '@lucide/svelte/icons/star';
   import Zap from '@lucide/svelte/icons/zap';
   import Upload from '@lucide/svelte/icons/upload';
@@ -38,12 +49,12 @@
     toggleCommentLike,
     toggleModFavorite,
     voteModTag,
-    type HubModDetail,
-    type HubRootComment,
   } from '../api/community';
   import {
     communityAccount,
     initCommunityAccount,
+    openCommunityUserByName,
+    openCommunityUserProfile,
     refreshUnreadNotifications,
   } from '../stores/community-account.svelte';
   import { app, mib } from '../stores/app.svelte';
@@ -81,14 +92,14 @@
   let seq = 0;
 
   /* ---------- Detail & Carousel State ---------- */
-  let detail = $state<HubModDetail | null>(null);
+  let detail = $state<HubModDetail | null>(cache?.detail ?? null);
   let detailLoading = $state(false);
   let detailScrollEl = $state<HTMLDivElement>();
   let topComposerEl = $state<HTMLDivElement>();
   let showStickyBottomComposer = $state(false);
   let stickyFocused = $state(false);
 
-  let slideIdx = $state(0);
+  let slideIdx = $state(cache?.slideIdx ?? 0);
   let mediaMode = $state<'art' | 'bvid'>('art');
   let lightboxOpen = $state(false);
   let selectedVerIdx = $state(0);
@@ -97,8 +108,8 @@
      1. Main Composer (Top default + Bottom sticky when scrolled past top): ONLY posts new root comments (`mainCommentText`).
      2. Inline Thread Reply Box (expands right under the specific root comment thread): ONLY replies to `@targetName` (`inlineReplyText`).
   ---------------------------------------------------------------- */
-  let comments = $state<HubRootComment[]>([]);
-  let totalComments = $state(0);
+  let comments = $state<HubRootComment[]>(cache?.comments ?? []);
+  let totalComments = $state(cache?.totalComments ?? 0);
   let commentSort = $state<'hot' | 'latest'>('hot');
 
   let mainCommentText = $state('');
@@ -250,6 +261,7 @@
       detail = d;
       comments = c.items;
       totalComments = c.total_count;
+      void tick().then(() => detailScrollEl?.scrollTo({ top: 0 }));
     } catch (e) {
       app.toast(errorText(e));
     } finally {
@@ -262,6 +274,12 @@
     lightboxOpen = false;
     inlineReplyTarget = null;
     showStickyBottomComposer = false;
+    if (cache) {
+      cache.detail = null;
+      cache.comments = [];
+      cache.totalComments = 0;
+      cache.detailScroll = 0;
+    }
     const restoreTop = cache?.scroll ?? 0;
     void tick().then(() => scroller?.scrollTo({ top: restoreTop }));
   }
@@ -538,8 +556,16 @@
 
   onMount(() => {
     if (cache) {
-      const top = cache.scroll;
-      void tick().then(() => scroller?.scrollTo({ top }));
+      if (detail && cache.detailScroll) {
+        const dTop = cache.detailScroll;
+        void tick().then(() => {
+          detailScrollEl?.scrollTo({ top: dTop });
+          updateStickyComposerVisibility();
+        });
+      } else {
+        const top = cache.scroll;
+        void tick().then(() => scroller?.scrollTo({ top }));
+      }
     } else {
       void browse();
     }
@@ -554,6 +580,11 @@
         result: $state.snapshot(result) as HubSearchPage,
         search,
         scroll: detail ? (cache?.scroll ?? 0) : (scroller?.scrollTop ?? 0),
+        detail: detail ? ($state.snapshot(detail) as HubModDetail) : null,
+        comments: detail ? ($state.snapshot(comments) as HubRootComment[]) : [],
+        totalComments: detail ? totalComments : 0,
+        detailScroll: detail ? (detailScrollEl?.scrollTop ?? 0) : 0,
+        slideIdx: detail ? slideIdx : 0,
       };
     }
   });
@@ -670,7 +701,40 @@
           </div>
 
           <h1>{detail.title_zh}</h1>
-          <p class="sub-en">{detail.title_en} · {detail.duration_label ?? ''} · 作者：{detail.author_name}</p>
+          <p class="sub-en">{detail.title_en} · {detail.duration_label ?? ''} · 原作者：{detail.author_name}</p>
+
+          {#if detail.uploader}
+            <button
+              type="button"
+              class="bili-up-card"
+              title={`点击查看 UP 主「${detail.uploader.display_name}」的个人主页与全部投稿地图`}
+              onclick={() => openCommunityUserProfile(detail!.uploader!.user_id, `返回《${detail!.title_zh}》`)}
+            >
+              <CommunityAvatar
+                avatar={detail.uploader.avatar}
+                name={detail.uploader.display_name}
+                size={42}
+                online={detail.uploader.steam_verified_badge}
+              />
+              <div class="bili-up-meta">
+                <div class="bili-up-name-row">
+                  <b class="bili-up-name">{detail.uploader.display_name}</b>
+                  <span class="bili-up-tag">UP主</span>
+                  <span class="lv-mini mono">Lv.{detail.uploader.trust_level}</span>
+                  {#if detail.uploader.is_verified_creator}<span class="bili-creator-tag">认证作者</span>{/if}
+                </div>
+                <span class="bili-up-sub">
+                  {detail.is_claimed
+                    ? '地图原作者本人直传 · 点击查看创作者空间'
+                    : `实包整理上传 · 原作者 ${detail.author_name ?? '社区创作者'}`}
+                </span>
+              </div>
+              <span class="bili-up-go">
+                <span>TA 的主页</span>
+                <ChevronRight size={14} />
+              </span>
+            </button>
+          {/if}
 
           <dl class="facts-strip">
             <div><dt>文件大小</dt><dd class="mono">{mib(ver?.file_size_bytes ?? detail.file_size_bytes ?? 0)}</dd></div>
@@ -802,10 +866,24 @@
                 {@const isReplyingHere = inlineReplyTarget?.rootId === c.id}
                 <div class="c-item" data-comment-id={c.id} class:notif-highlight={highlightedCommentId === c.id}>
                   <div class="c-user-row">
-                    <CommunityAvatar avatar={c.author.avatar} name={c.author.display_name} size={34} />
+                    <button
+                      type="button"
+                      class="user-jump-av"
+                      title={`查看「${c.author.display_name}」的个人主页`}
+                      onclick={() => openCommunityUserProfile(c.author.user_id, `返回《${detail!.title_zh}》`)}
+                    >
+                      <CommunityAvatar avatar={c.author.avatar} name={c.author.display_name} size={34} />
+                    </button>
                     <div class="c-author-meta">
                       <div class="c-name-wrap">
-                        <b class="c-name">{c.author.display_name}</b>
+                        <button
+                          type="button"
+                          class="c-name user-jump-name"
+                          title={`查看「${c.author.display_name}」的个人主页`}
+                          onclick={() => openCommunityUserProfile(c.author.user_id, `返回《${detail!.title_zh}》`)}
+                        >
+                          {c.author.display_name}
+                        </button>
                         <span class="lv-mini mono">Lv.{c.author.trust_level}</span>
                         {#if c.is_mod_author}<span class="c-tag author">UP</span>{/if}
                         {#if c.is_pinned}<span class="c-tag pin">置顶</span>{/if}
@@ -841,12 +919,36 @@
                     <div class="sub-box">
                       {#each shownReplies as r (r.id)}
                         <div class="sub-row" data-comment-id={r.id} class:notif-highlight={highlightedCommentId === r.id}>
-                          <CommunityAvatar avatar={r.author.avatar} name={r.author.display_name} size={22} />
+                          <button
+                            type="button"
+                            class="user-jump-av"
+                            title={`查看「${r.author.display_name}」的个人主页`}
+                            onclick={() => openCommunityUserProfile(r.author.user_id, `返回《${detail!.title_zh}》`)}
+                          >
+                            <CommunityAvatar avatar={r.author.avatar} name={r.author.display_name} size={22} />
+                          </button>
                           <div class="sub-body">
-                            <span class="sub-author">{r.author.display_name}</span>
+                            <button
+                              type="button"
+                              class="sub-author user-jump-name"
+                              title={`查看「${r.author.display_name}」的个人主页`}
+                              onclick={() => openCommunityUserProfile(r.author.user_id, `返回《${detail!.title_zh}》`)}
+                            >
+                              {r.author.display_name}
+                            </button>
                             {#if r.is_mod_author}<span class="c-tag author">UP</span>{/if}
                             {#if r.reply_to}
-                              <span class="reply-at"> 回复 <i class="at-name">@{r.reply_to}</i></span>
+                              <span class="reply-at">
+                                {' '}回复{' '}
+                                <button
+                                  type="button"
+                                  class="at-name user-jump-at"
+                                  title={`查看 @${r.reply_to} 的个人主页`}
+                                  onclick={() => openCommunityUserByName(r.reply_to!, `返回《${detail!.title_zh}》`)}
+                                >
+                                  @{r.reply_to}
+                                </button>
+                              </span>
                             {/if}
                             <span>：<RichCommentText text={r.content} size={19} /></span>
                             <div class="sub-meta">
@@ -1059,7 +1161,24 @@
                 </button>
                 <div class="info">
                   <button type="button" class="title" onclick={() => openDetail(item.id)}><span>{item.title_zh}</span></button>
-                  <p class="byline">{item.title_en} · {item.author_name}</p>
+                  <p class="byline">
+                    {item.title_en}
+                    {#if item.author_name && item.author_name !== item.uploader?.display_name}
+                      · 原作者 {item.author_name}
+                    {/if}
+                  </p>
+                  {#if item.uploader}
+                    <button
+                      type="button"
+                      class="card-up-btn"
+                      title={`点击查看 UP 主「${item.uploader.display_name}」的个人主页`}
+                      onclick={() => openCommunityUserProfile(item.uploader!.user_id, '返回地图社区')}
+                    >
+                      <CommunityAvatar avatar={item.uploader.avatar} name={item.uploader.display_name} size={20} />
+                      <span class="card-up-tag">UP</span>
+                      <span class="card-up-name">{item.uploader.display_name}</span>
+                    </button>
+                  {/if}
                   <div class="foot">
                     <span class="stats mono">
                       <Eye size={11} />{item.view_count}
@@ -1312,7 +1431,161 @@
   .pill-emerald { background: var(--md-primary-container); color: var(--md-on-primary-container); font-weight: 600; }
   .pill-plain { background: var(--bg-2); color: var(--fg-2); border: 1px solid var(--line-soft); }
   .info-col h1 { margin: 8px 0 4px; font-size: 21px; }
-  .sub-en { margin: 0 0 12px; color: var(--fg-3); font-size: 12.5px; }
+  .sub-en { margin: 0 0 10px; color: var(--fg-3); font-size: 12.5px; }
+
+  /* B 站同款：地图列表卡片 UP 主头像+名称可点击栏 */
+  .card-up-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    margin: 2px 0 5px;
+    padding: 3px 8px 3px 4px;
+    border-radius: 99px;
+    background: rgb(255 255 255 / 0.045);
+    border: 1px solid rgb(255 255 255 / 0.08);
+    color: var(--fg-2);
+    font-size: 11.5px;
+    cursor: pointer;
+    transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms ease;
+  }
+  .card-up-btn:hover {
+    background: rgb(16 185 129 / 0.18);
+    border-color: rgb(52 211 153 / 0.42);
+    color: #ecfdf5;
+    transform: translateY(-1px);
+  }
+  .card-up-tag {
+    height: 15px;
+    padding: 0 4.5px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    line-height: 15px;
+    background: rgb(16 185 129 / 0.24);
+    color: #6ee7b7;
+    border: 1px solid rgb(52 211 153 / 0.35);
+    flex: none;
+  }
+  .card-up-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 550;
+  }
+
+  /* B 站同款：地图详情页右侧 UP 主 / 上传人液态玻璃名片卡 */
+  .bili-up-card {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 0 12px;
+    padding: 10px 13px;
+    border-radius: 15px;
+    text-align: left;
+    background: linear-gradient(145deg, rgb(255 255 255 / 0.065), rgb(14 28 22 / 0.52));
+    border: 1px solid rgb(255 255 255 / 0.11);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
+    cursor: pointer;
+    transition: all 190ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .bili-up-card:hover {
+    background: linear-gradient(145deg, rgb(16 185 129 / 0.16), rgb(14 32 25 / 0.68));
+    border-color: rgb(52 211 153 / 0.46);
+    transform: translateY(-1px);
+  }
+  .bili-up-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .bili-up-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .bili-up-name {
+    font-size: 13.5px;
+    color: var(--fg);
+  }
+  .bili-up-card:hover .bili-up-name {
+    color: #a7f3d0;
+  }
+  .bili-up-tag {
+    height: 17px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 17px;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+  }
+  .bili-creator-tag {
+    height: 17px;
+    padding: 0 6px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    line-height: 17px;
+    background: rgb(16 185 129 / 0.2);
+    color: #86efac;
+    border: 1px solid rgb(52 211 153 / 0.32);
+  }
+  .bili-up-sub {
+    font-size: 11.5px;
+    color: var(--fg-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bili-up-go {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #a7f3d0;
+    background: rgb(16 185 129 / 0.16);
+    border: 1px solid rgb(52 211 153 / 0.32);
+    flex: none;
+  }
+
+  /* 评论区头像与昵称点击进入个人主页悬停反馈 */
+  .user-jump-av {
+    display: inline-flex;
+    border-radius: 50%;
+    padding: 0;
+    flex: none;
+    cursor: pointer;
+    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .user-jump-av:hover {
+    transform: scale(1.08);
+  }
+  .user-jump-name {
+    font-weight: 650;
+    cursor: pointer;
+    padding: 0;
+    transition: color 150ms ease;
+  }
+  .user-jump-name:hover {
+    color: #6ee7b7;
+    text-decoration: underline;
+  }
+  .user-jump-at {
+    cursor: pointer;
+    padding: 0;
+  }
+  .user-jump-at:hover {
+    text-decoration: underline;
+  }
   .facts-strip { display: flex; flex-wrap: wrap; gap: 20px; margin: 0; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
   .facts-strip dt { font-size: 11px; color: var(--fg-3); }
   .facts-strip dd { margin: 2px 0 0; font-size: 13px; font-weight: 600; }

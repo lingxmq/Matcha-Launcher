@@ -15,6 +15,7 @@
   import {
     communityAccount,
     jumpToCommunityNotification,
+    openCommunityUserProfile,
     refreshUnreadNotifications,
   } from '../stores/community-account.svelte';
   import {
@@ -249,22 +250,33 @@
           {:else}
             <div class="list">
               {#each items as it (it.id)}
-                <button
-                  type="button"
-                  class="n-row"
-                  class:unread={!it.is_read}
-                  onclick={() => openItem(it)}
-                >
-                  <div class="av-col">
-                    <CommunityAvatar
-                      avatar={it.actor_avatar ?? 'avatar:matcha_girl'}
-                      name={it.actor_nickname || 'Matcha'}
-                      size={34}
-                    />
-                    {#if !it.is_read}<i class="unread-dot" aria-label="未读"></i>{/if}
-                  </div>
+                <div class="n-row" class:unread={!it.is_read}>
+                  {#if it.actor_id}
+                    <button
+                      type="button"
+                      class="av-col av-btn"
+                      title={`查看 ${it.actor_nickname} 的个人主页`}
+                      onclick={() => openCommunityUserProfile(it.actor_id!, '返回上一页')}
+                    >
+                      <CommunityAvatar
+                        avatar={it.actor_avatar ?? 'avatar:matcha_girl'}
+                        name={it.actor_nickname || 'Matcha'}
+                        size={34}
+                      />
+                      {#if !it.is_read}<i class="unread-dot" aria-label="未读"></i>{/if}
+                    </button>
+                  {:else}
+                    <div class="av-col">
+                      <CommunityAvatar
+                        avatar={it.actor_avatar ?? 'avatar:matcha_girl'}
+                        name={it.actor_nickname || 'Matcha'}
+                        size={34}
+                      />
+                      {#if !it.is_read}<i class="unread-dot" aria-label="未读"></i>{/if}
+                    </div>
+                  {/if}
 
-                  <div class="n-main">
+                  <button type="button" class="n-main n-main-btn" onclick={() => openItem(it)}>
                     <div class="n-top">
                       <span class="actor">
                         <b>{it.actor_nickname || 'Matcha 社区'}</b>
@@ -286,7 +298,7 @@
                     </div>
 
                     {#if it.notif_type !== 'comment_like' && it.content_preview}
-                      <p class="n-content"><RichCommentText text={it.content_preview} size={17} /></p>
+                      <p class="n-content"><RichCommentText text={it.content_preview} size={17} interactiveMentions={false} /></p>
                     {/if}
 
                     {#if it.target_excerpt}
@@ -299,8 +311,8 @@
                         <ArrowUpRight size={11} />
                       </div>
                     {/if}
-                  </div>
-                </button>
+                  </button>
+                </div>
               {/each}
             </div>
           {/if}
@@ -311,6 +323,16 @@
 </div>
 
 <style>
+  .av-btn {
+    cursor: pointer;
+    border-radius: 50%;
+    transition: transform 160ms ease;
+  }
+  .av-btn:hover { transform: scale(1.08); }
+  .n-main-btn {
+    text-align: left;
+    cursor: pointer;
+  }
   .notif-wrap {
     position: relative;
     display: grid;

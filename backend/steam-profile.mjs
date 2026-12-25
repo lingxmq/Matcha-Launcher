@@ -32,7 +32,19 @@ async function avatar(root, id) {
   return null;
 }
 
-// Only local display fields leave this module. No Web API key or network lookup.
+async function readLocalL4d2PlaytimeMinutes(root, steamId) {
+  try {
+    const accountId = String(BigInt(steamId) - baseId);
+    const vdfPath = path.join(root, 'userdata', accountId, 'config', 'localconfig.vdf');
+    const raw = await fs.readFile(vdfPath, 'utf8');
+    // Match AppID "550" block Playtime minutes purely offline from localconfig.vdf (never invokes SteamAPI_Init or Steam Cloud!)
+    const match = /"550"\s*\{[^{}]*?"Playtime"\s*"(\d+)"/i.exec(raw);
+    if (match?.[1]) return Number(match[1]) || 0;
+  } catch { /* Playtime is optional if localconfig.vdf is absent */ }
+  return 0;
+}
+
+// Only local display fields leave this module. No Web API key, no SteamAPI_Init(550), and zero Steam Cloud sync calls.
 export async function steamProfile({ gameRoot, roots, activeId = activeSteamId, running = steamIsRunning } = {}) {
   const dirs = new Set(roots ?? await windowsSteamRoots());
   if (gameRoot) {
@@ -50,8 +62,19 @@ export async function steamProfile({ gameRoot, roots, activeId = activeSteamId, 
     users.sort(([, a], [, b]) => Number(b.MostRecent === '1') - Number(a.MostRecent === '1') || (Number(b.Timestamp) || 0) - (Number(a.Timestamp) || 0));
     const [steamId, user] = (live && users.find(([key]) => key === id)) || users[0];
     const online = live === false ? false : live === true && id !== undefined ? id === steamId : undefined;
-    return { profile: { steamId, personaName: (typeof user.PersonaName === 'string' && user.PersonaName.trim()) || 'Steam 玩家',
-      avatar: await avatar(root, steamId), ...(online !== undefined && { online }) } };
+    const [avatarUrl, l4d2PlaytimeMinutes] = await Promise.all([
+      avatar(root, steamId),
+      readLocalL4d2PlaytimeMinutes(root, steamId),
+    ]);
+    return {
+      profile: {
+        steamId,
+        personaName: (typeof user.PersonaName === 'string' && user.PersonaName.trim()) || 'Steam 玩家',
+        avatar: avatarUrl,
+        l4d2PlaytimeMinutes,
+        ...(online !== undefined && { online }),
+      },
+    };
   }
   return { profile: null };
 }

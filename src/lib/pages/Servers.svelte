@@ -1,6 +1,10 @@
 <script lang="ts">
+  // 求生之路 2 原生 openserverbrowser 同源千服浏览器 + Steam 数据同步列表
+  // 1. 零图片纯列展示：1000+ 台服务器丝滑高帧率滚动，不占显存不掉帧；
+  // 2. 突破游戏内只能搜标签的限制：支持自由关键词穿透搜索「服务器名称 / 游戏列 / 中文地图名 / 地图代码 / IP」，同时保留原生 sv_tags 标签映射过滤；
+  // 3. 全标签页（互联网 / 自定义 / 我喜爱的 / 历史记录 / 好友在玩 / 我的合集）统一支持按「当前在线人数 / 延迟 / 名称 / 游戏 / 地图」正序 ▲ 与倒序 ▼ 排列；
+  // 4. 点击任意服务器即可在右侧液态玻璃悬浮抽屉实时查看服务器内每位在线玩家的详细状态（昵称、得分/击杀、已在线时长、5 秒自动盯位）。
   import { onMount, tick } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
   import Star from '@lucide/svelte/icons/star';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Search from '@lucide/svelte/icons/search';
@@ -15,7 +19,9 @@
   import Folder from '@lucide/svelte/icons/folder';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
-  import Check from '@lucide/svelte/icons/check';
+  import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+  import ArrowUp from '@lucide/svelte/icons/arrow-up';
+  import ArrowDown from '@lucide/svelte/icons/arrow-down';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Zap from '@lucide/svelte/icons/zap';
   import Play from '@lucide/svelte/icons/play';
@@ -26,48 +32,46 @@
   import Sparkles from '@lucide/svelte/icons/sparkles';
   import History from '@lucide/svelte/icons/history';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
-  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
-  import List from '@lucide/svelte/icons/list';
   import Tag from '@lucide/svelte/icons/tag';
+  import Eye from '@lucide/svelte/icons/eye';
   import Menu from '../components/Menu.svelte';
   import Toggle from '../components/Toggle.svelte';
   import type { MenuItem, MenuState } from '../components/menu';
   import LaunchMode from '../components/LaunchMode.svelte';
-  import { app, LOOSE, type ServerSection } from '../stores/app.svelte';
+  import { app, LOOSE } from '../stores/app.svelte';
   import { serverApi, type FriendServer, type ServerDiscoverySnapshot } from '../api/servers';
   import { errorText } from '../api/bridge';
-  import type { DiscoveredServer, Server, ServerBrowserTab, ServerMode } from '../types';
+  import type {
+    DiscoveredServer,
+    Server,
+    ServerBrowserTab,
+    ServerInspection,
+    ServerMode,
+    ServerPlayer,
+  } from '../types';
   import { campaignOf } from '../maps';
-  import { coverArt } from '../servers/map-cover';
 
   const ALL = 'all', FAV = 'fav';
   const modes: ('全部' | ServerMode)[] = ['全部', '战役', '写实', '对抗', '生存', '清道夫', '自定义'];
-  const statuses: Record<Server['status'], string> = {
-    unqueried: '待探测',
-    querying: '探测中',
-    online: '在线',
-    timeout: '查询超时',
-    error: '探测失败',
-    'wrong-game': '游戏不匹配',
-  };
-  type Sort = 'ping' | 'players' | 'recent' | 'name' | 'custom';
-  const sorts: { id: Sort; label: string }[] = [
-    { id: 'ping', label: '延迟低在前' },
-    { id: 'players', label: '人数多在前' },
-    { id: 'recent', label: '最近游玩' },
-    { id: 'name', label: '服务器名称' },
-    { id: 'custom', label: '自定义顺序' },
-  ];
 
-  const QUICK_TAGS: { id: string; label: string; test: (s: DiscoveredServer) => boolean }[] = [
-    { id: 'all', label: '全部标签', test: () => true },
-    { id: 'coop', label: '战役 coop', test: (s) => s.mode === '战役' || s.tags.some((t) => /coop/i.test(t)) },
-    { id: 'realism', label: '写实写专', test: (s) => s.mode === '写实' || /写实|写专/i.test(`${s.name} ${s.gameDesc}`) || s.tags.some((t) => /realism/i.test(t)) },
-    { id: 'versus', label: '对抗 / 药役', test: (s) => s.mode === '对抗' || /药役|对抗|zonemod/i.test(`${s.name} ${s.gameDesc}`) || s.tags.some((t) => /versus/i.test(t)) },
-    { id: 'multi', label: '多特 / 改服', test: (s) => /多特|\d+特|死门|happy|l4d3|娱乐|rpg/i.test(`${s.name} ${s.gameDesc}`) || s.maxPlayers > 8 },
-    { id: 'anne', label: 'Anne / 高Tick', test: (s) => /anne|100tick|128tick|60tick/i.test(`${s.name} ${s.gameDesc} ${s.tags.join(' ')}`) },
-    { id: 'pure', label: '纯净服', test: (s) => /纯净/i.test(`${s.name} ${s.gameDesc}`) || (s.gameDesc === 'Left 4 Dead 2' && s.maxPlayers <= 8) },
-    { id: 'vac', label: 'VAC 安全', test: (s) => s.vac },
+  type SortField = 'ping' | 'players' | 'name' | 'game' | 'map' | 'recent';
+  type SortDir = 'asc' | 'desc';
+
+  // 1:1 映射 openserverbrowser 常用原生标签
+  const NATIVE_TAG_CHIPS: { tag: string; label: string }[] = [
+    { tag: '', label: '全部标签' },
+    { tag: 'coop', label: '战役 coop' },
+    { tag: 'realism', label: '写实 realism' },
+    { tag: 'versus', label: '对抗 versus' },
+    { tag: 'survival', label: '生还 survival' },
+    { tag: 'scavenge', label: '清道夫 scavenge' },
+    { tag: 'multislots', label: '多人/多特' },
+    { tag: 'Anne', label: 'Anne / 药役' },
+    { tag: 'PureCoop', label: 'PureCoop 纯净' },
+    { tag: '100tick', label: '100tick 高刷' },
+    { tag: 'rpg', label: 'RPG 改服' },
+    { tag: 'gravity', label: 'gravity' },
+    { tag: 'secure', label: 'VAC 安全' },
   ];
 
   const read = <T,>(key: string, fallback: T): T => {
@@ -77,34 +81,78 @@
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
   };
 
-  let browserTab = $state<ServerBrowserTab>(read<ServerBrowserTab>('flare.servers.browserTab', 'internet'));
-  let displayStyle = $state<'grid' | 'table'>(read<'grid' | 'table'>('flare.servers.displayStyle', 'grid'));
-  const rememberedView = read<string>('flare.servers.view', ALL);
-  let view = $state(rememberedView === 'friends-playing' ? ALL : rememberedView);
-  let sort = $state<Sort>(read('flare.servers.sort.v2', 'ping'));
+  let browserTab = $state<ServerBrowserTab>(read<ServerBrowserTab>('flare.servers.browserTab.v3', 'internet'));
+  let view = $state<string>(read<string>('flare.servers.collView', ALL));
+  let sortField = $state<SortField>(read<SortField>('flare.servers.sortField.v3', 'players'));
+  let sortDir = $state<SortDir>(read<SortDir>('flare.servers.sortDir.v3', 'desc'));
   let hideEmpty = $state<boolean>(read('flare.servers.hideEmpty', false));
   let hideFull = $state<boolean>(read('flare.servers.hideFull', false));
   let noPassword = $state<boolean>(read('flare.servers.noPassword', false));
   let lowPing = $state<boolean>(read('flare.servers.lowPing', false));
   let autoRefresh = $state<boolean>(read('flare.servers.auto', false));
-  let quickTag = $state('all');
-  const collapsed = new SvelteSet<string>(read<string[]>('flare.servers.collapsed', []));
 
-  $effect(() => write('flare.servers.browserTab', browserTab));
-  $effect(() => write('flare.servers.displayStyle', displayStyle));
-  $effect(() => write('flare.servers.view', view));
-  $effect(() => write('flare.servers.sort.v2', sort));
+  $effect(() => write('flare.servers.browserTab.v3', browserTab));
+  $effect(() => write('flare.servers.collView', view));
+  $effect(() => write('flare.servers.sortField.v3', sortField));
+  $effect(() => write('flare.servers.sortDir.v3', sortDir));
   $effect(() => write('flare.servers.hideEmpty', hideEmpty));
   $effect(() => write('flare.servers.hideFull', hideFull));
   $effect(() => write('flare.servers.noPassword', noPassword));
   $effect(() => write('flare.servers.lowPing', lowPing));
   $effect(() => write('flare.servers.auto', autoRefresh));
-  $effect(() => write('flare.servers.collapsed', [...collapsed]));
 
   let mode = $state<(typeof modes)[number]>('全部');
+  /** 突破原生限制的全字段自由搜索词（名称 / 游戏列 / 中文地图 / IP） */
   let q = $state('');
+  /** 对应游戏内 openserverbrowser 的原生标签过滤（支持逗号或空格分隔多标签） */
+  let tagFilter = $state('');
 
-  // ---------- 游戏同步实时探测（互联网 / 自定义 / 我喜爱的 / 历史记录 / 好友在玩） ----------
+  // 分批流式渲染上限：保证 1100+ 行列表滚动零掉帧
+  const PAGE_STEP = 140;
+  let renderLimit = $state(PAGE_STEP);
+  let tableScroller = $state<HTMLDivElement>();
+
+  $effect(() => {
+    void browserTab; void view; void q; void tagFilter; void mode;
+    void hideEmpty; void hideFull; void noPassword; void lowPing;
+    void sortField; void sortDir;
+    renderLimit = PAGE_STEP;
+    tableScroller?.scrollTo({ top: 0 });
+  });
+
+  function onTableScroll(e: Event) {
+    const el = e.currentTarget as HTMLDivElement;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 280) {
+      if (renderLimit < unifiedSortedRows.length) {
+        renderLimit += PAGE_STEP;
+      }
+    }
+  }
+
+  /** 点击任意表头列：同列切换 正序 ▲ / 倒序 ▼；换列时「玩家」与「最近游玩」默认倒序，「延迟/名称/游戏/地图」默认正序 */
+  function toggleSort(field: SortField) {
+    if (sortField === field) {
+      sortDir = sortDir === 'desc' ? 'asc' : 'desc';
+    } else {
+      sortField = field;
+      sortDir = field === 'players' || field === 'recent' ? 'desc' : 'asc';
+    }
+  }
+
+  function toggleTagChip(tag: string) {
+    if (!tag) {
+      tagFilter = '';
+      return;
+    }
+    const current = tagFilter.trim();
+    if (current.toLowerCase() === tag.toLowerCase()) {
+      tagFilter = '';
+    } else {
+      tagFilter = tag;
+    }
+  }
+
+  // ---------- 实时数据抓取状态 ----------
   let discovery = $state<ServerDiscoverySnapshot | null>(null);
   let discovering = $state(false);
   let discoverErr = $state('');
@@ -143,119 +191,234 @@
     }
   }
 
-  // Saved favorites map for instant star status & merge into "我喜爱的"
-  const savedByAddr = $derived(new Map(app.servers.map((s) => [s.addr, s])));
-  const savedByConnect = $derived(new Map(app.servers.filter((s) => s.connectAddr).map((s) => [s.connectAddr!, s])));
-  function findSaved(d: DiscoveredServer): Server | undefined {
-    return savedByAddr.get(d.addr) ?? savedByConnect.get(d.connectAddr);
-  }
-  function isStarred(d: DiscoveredServer): boolean {
-    const sv = findSaved(d);
-    return sv ? sv.favorite : !!d.steamFavorite;
-  }
+  // ---------- 右侧悬浮「服务器与在线玩家详细状态」抽屉 ----------
+  let activeInspectRow = $state<UnifiedRow | null>(null);
+  let inspection = $state<ServerInspection | null>(null);
+  let inspecting = $state(false);
+  let watchLive = $state(false);
+  let playerSortField = $state<'score' | 'seconds' | 'name'>('score');
+  let playerSortDir = $state<SortDir>('desc');
 
-  async function toggleDiscoveredStar(d: DiscoveredServer) {
-    if (starringAddr) return;
-    starringAddr = d.addr;
+  async function inspectRow(row: UnifiedRow, keepDrawer = false) {
+    if (!keepDrawer) {
+      activeInspectRow = row;
+      inspection = null;
+    }
+    if (inspecting) return;
+    inspecting = true;
     try {
-      const existing = findSaved(d);
-      if (existing) {
-        await app.toggleFavorite(existing.id);
-      } else {
-        await serverApi.favoriteDiscovered(d.addr, d.connectAddr, '');
-        await app.refresh();
-        app.toast(`已加入收藏 · ${d.name}`);
+      const res = await serverApi.inspect(row.addr, row.connectAddr);
+      inspection = {
+        ...res,
+        name: res.status === 'online' && res.name ? res.name : row.name,
+        gameDesc: res.status === 'online' && res.gameDesc ? res.gameDesc : row.gameDesc,
+        map: res.status === 'online' && res.map ? res.map : row.map,
+      };
+      // 把实时探测到的最新人数、延迟、标签同步回列表行快照
+      if (res.status === 'online' && discovery) {
+        const patchList = (arr: DiscoveredServer[]) =>
+          arr.map((it) =>
+            it.addr === row.addr || it.connectAddr === row.connectAddr
+              ? {
+                  ...it,
+                  name: res.name || it.name,
+                  gameDesc: res.gameDesc || it.gameDesc,
+                  map: res.map || it.map,
+                  players: res.players ?? it.players,
+                  maxPlayers: res.maxPlayers ?? it.maxPlayers,
+                  bots: res.bots ?? it.bots,
+                  ping: res.ping ?? it.ping,
+                  tags: res.tags?.length ? res.tags : it.tags,
+                  responded: true,
+                }
+              : it,
+          );
+        discovery = {
+          ...discovery,
+          internet: patchList(discovery.internet),
+          custom: patchList(discovery.custom),
+          favorites: patchList(discovery.favorites),
+          history: patchList(discovery.history),
+        };
       }
     } catch (e) {
-      app.toast(errorText(e));
+      inspection = {
+        addr: row.addr,
+        connectAddr: row.connectAddr,
+        name: row.name,
+        gameDesc: row.gameDesc,
+        map: row.map,
+        mode: row.mode,
+        modeId: row.modeId,
+        players: row.players,
+        maxPlayers: row.maxPlayers,
+        bots: row.bots,
+        ping: row.ping,
+        tags: row.tags,
+        vac: row.vac,
+        password: row.password,
+        status: 'error',
+        error: errorText(e),
+        checkedAt: new Date().toISOString(),
+        playerList: null,
+      };
     } finally {
-      starringAddr = '';
+      inspecting = false;
     }
   }
 
-  function toServerModel(d: DiscoveredServer): Server {
-    const saved = findSaved(d);
-    if (saved && saved.status === 'online') return saved;
+  function closeInspector() {
+    activeInspectRow = null;
+    inspection = null;
+    watchLive = false;
+  }
+
+  $effect(() => {
+    if (!watchLive || !activeInspectRow) return;
+    const targetRow = activeInspectRow;
+    const timer = setInterval(() => {
+      if (!document.hidden && activeInspectRow) {
+        void inspectRow(targetRow, true);
+      }
+    }, 5000);
+    return () => clearInterval(timer);
+  });
+
+  const sortedPlayers = $derived.by((): ServerPlayer[] => {
+    const list = inspection?.playerList ?? [];
+    const mult = playerSortDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (playerSortField === 'name') return mult * (a.name || '').localeCompare(b.name || '', 'zh');
+      if (playerSortField === 'seconds') return mult * (a.seconds - b.seconds);
+      return mult * (a.score - b.score) || b.seconds - a.seconds;
+    });
+  });
+
+  function togglePlayerSort(f: 'score' | 'seconds' | 'name') {
+    if (playerSortField === f) playerSortDir = playerSortDir === 'desc' ? 'asc' : 'desc';
+    else {
+      playerSortField = f;
+      playerSortDir = f === 'name' ? 'asc' : 'desc';
+    }
+  }
+
+  // ---------- 统一行数据模型（原生 openserverbrowser 数据 + Steam 数据 + 我的合集） ----------
+  interface UnifiedRow {
+    key: string;
+    savedId?: string;
+    addr: string;
+    connectAddr: string;
+    name: string;
+    gameDesc: string;
+    map: string;
+    campName: string;
+    mode: ServerMode;
+    modeId: string;
+    players: number;
+    maxPlayers: number;
+    bots: number;
+    ping: number | null;
+    tags: string[];
+    vac: boolean;
+    password: boolean;
+    responded: boolean;
+    lastPlayed?: number;
+    starred: boolean;
+  }
+
+  const savedByAddr = $derived(new Map(app.servers.map((s) => [s.addr, s])));
+  const savedByConnect = $derived(new Map(app.servers.filter((s) => s.connectAddr).map((s) => [s.connectAddr!, s])));
+  function findSavedAddr(addr: string, connectAddr: string): Server | undefined {
+    return savedByAddr.get(addr) ?? savedByConnect.get(connectAddr);
+  }
+
+  function fromDiscovered(d: DiscoveredServer): UnifiedRow {
+    const sv = findSavedAddr(d.addr, d.connectAddr);
+    const camp = d.map ? campaignOf(d.map)?.name ?? '' : '';
     return {
-      id: saved?.id ?? `live:${d.addr}`,
-      name: d.name,
+      key: `${d.connectAddr}|${d.addr}`,
+      savedId: sv?.id,
       addr: d.addr,
       connectAddr: d.connectAddr,
+      name: sv?.label || d.name,
+      gameDesc: d.gameDesc || 'Left 4 Dead 2',
       map: d.map,
+      campName: camp,
       mode: d.mode,
       modeId: d.modeId,
-      gameDesc: d.gameDesc,
-      players: d.responded ? d.players : null,
-      maxPlayers: d.responded ? d.maxPlayers : null,
-      bots: d.bots,
+      players: d.players ?? 0,
+      maxPlayers: d.maxPlayers ?? 0,
+      bots: d.bots ?? 0,
       ping: d.ping,
-      tags: d.tags,
+      tags: d.tags ?? [],
       vac: d.vac,
       password: d.password,
-      favorite: isStarred(d),
-      status: d.responded ? 'online' : 'timeout',
-      checkedAt: discovery?.refreshedAt ?? null,
-      lastSeen: d.lastPlayed ? new Date(d.lastPlayed * 1000).toISOString() : null,
-      error: d.responded ? '' : '当前未响应 A2S 探测',
-      label: saved?.label ?? '',
-      gamePort: null,
+      responded: d.responded,
       lastPlayed: d.lastPlayed,
+      starred: sv ? sv.favorite : !!d.steamFavorite,
     };
   }
 
-  function connectDiscovered(d: DiscoveredServer) {
-    const sv = toServerModel(d);
-    if (app.launchState === 'running' || (d.vac && app.insecureLaunch) || !d.responded) {
-      void app.copyServer(sv);
-      return;
-    }
-    void app.connectServer(sv.id, sv);
+  function fromSavedServer(s: Server): UnifiedRow {
+    const live = s.status === 'online' || (s.status === 'querying' && s.players !== null);
+    const camp = s.map ? campaignOf(s.map)?.name ?? '' : '';
+    return {
+      key: `saved:${s.id}`,
+      savedId: s.id,
+      addr: s.addr,
+      connectAddr: s.connectAddr ?? s.addr,
+      name: s.name || s.addr,
+      gameDesc: s.gameDesc || (s.mode !== '未知' ? s.mode : 'Left 4 Dead 2'),
+      map: s.map || '',
+      campName: camp,
+      mode: s.mode,
+      modeId: s.modeId,
+      players: s.players ?? 0,
+      maxPlayers: s.maxPlayers ?? 0,
+      bots: s.bots ?? 0,
+      ping: s.ping,
+      tags: s.tags ?? [],
+      vac: !!s.vac,
+      password: !!s.password,
+      responded: live,
+      lastPlayed: s.lastPlayed,
+      starred: s.favorite,
+    };
   }
 
-  // Merge Steam in-game favorites + Matcha starred servers for "我喜爱的"
-  const mergedFavorites = $derived.by((): DiscoveredServer[] => {
-    const map = new Map<string, DiscoveredServer>();
+  // 合并 Steam 游戏内收藏 + Matcha 收藏
+  const mergedFavorites = $derived.by((): UnifiedRow[] => {
+    const map = new Map<string, UnifiedRow>();
     for (const d of discovery?.favorites ?? []) {
-      map.set(d.connectAddr || d.addr, d);
+      const r = fromDiscovered(d);
+      map.set(r.connectAddr || r.addr, { ...r, starred: true });
     }
     for (const s of app.servers.filter((x) => x.favorite)) {
-      const key = s.connectAddr || s.addr;
-      if (!map.has(key)) {
-        map.set(key, {
-          addr: s.addr,
-          connectAddr: s.connectAddr ?? s.addr,
-          name: s.name,
-          gameDesc: s.gameDesc || (s.mode !== '未知' ? s.mode : 'Left 4 Dead 2'),
-          map: s.map,
-          mode: s.mode,
-          modeId: s.modeId,
-          players: s.players ?? 0,
-          maxPlayers: s.maxPlayers ?? 0,
-          bots: s.bots ?? 0,
-          ping: s.ping,
-          tags: s.tags ?? [],
-          vac: !!s.vac,
-          password: !!s.password,
-          responded: s.status === 'online',
-          steamFavorite: true,
-        });
-      }
+      const r = fromSavedServer(s);
+      const k = r.connectAddr || r.addr;
+      if (!map.has(k)) map.set(k, r);
     }
     return [...map.values()];
   });
 
-  const activeDiscoveredPool = $derived.by((): DiscoveredServer[] => {
-    if (browserTab === 'internet') return discovery?.internet ?? [];
-    if (browserTab === 'custom') return discovery?.custom ?? [];
+  const group = $derived(view === ALL || view === FAV ? undefined : app.serverSection(view));
+  $effect(() => { if (view !== ALL && view !== FAV && !app.serverSection(view)) view = ALL; });
+  const customGroup = $derived(group && !group.loose ? app.serverGroup(group.id) : undefined);
+
+  const rawTabPool = $derived.by((): UnifiedRow[] => {
+    if (browserTab === 'internet') return (discovery?.internet ?? []).map(fromDiscovered);
+    if (browserTab === 'custom') return (discovery?.custom ?? []).map(fromDiscovered);
     if (browserTab === 'favorites') return mergedFavorites;
-    if (browserTab === 'history') return discovery?.history ?? [];
+    if (browserTab === 'history') return (discovery?.history ?? []).map(fromDiscovered);
     if (browserTab === 'friends') {
       return friendRows.filter((f) => f.addr).map((f) => ({
+        key: `friend:${f.id}`,
         addr: f.addr,
         connectAddr: f.connectAddr ?? f.addr,
         name: `${f.name}（好友：${f.friends.join('、')}）`,
         gameDesc: f.gameDesc || `好友在玩 (${f.friends.length})`,
-        map: f.map,
+        map: f.map || '',
+        campName: f.map ? campaignOf(f.map)?.name ?? '' : '',
         mode: f.mode,
         modeId: f.modeId,
         players: f.players ?? f.friends.length,
@@ -266,56 +429,171 @@
         vac: !!f.vac,
         password: !!f.password,
         responded: f.status === 'online' || f.players !== null,
+        starred: !!findSavedAddr(f.addr, f.connectAddr ?? f.addr)?.favorite,
       }));
     }
-    return [];
+    // 我的合集
+    const src = group
+      ? group.servers
+      : view === FAV
+        ? app.servers.filter((s) => s.favorite)
+        : app.servers;
+    return src.map(fromSavedServer);
   });
 
-  function matchDiscovered(s: DiscoveredServer): boolean {
-    if (mode !== '全部' && s.mode !== mode) return false;
-    if (hideEmpty && s.players <= 0) return false;
-    if (hideFull && s.maxPlayers > 0 && s.players >= s.maxPlayers) return false;
-    if (noPassword && s.password) return false;
-    if (lowPing && (s.ping === null || s.ping > 80)) return false;
-    const tagRule = QUICK_TAGS.find((t) => t.id === quickTag);
-    if (tagRule && !tagRule.test(s)) return false;
+  function matchRow(r: UnifiedRow): boolean {
+    if (mode !== '全部' && r.mode !== mode) return false;
+    if (hideEmpty && r.players <= 0) return false;
+    if (hideFull && r.maxPlayers > 0 && r.players >= r.maxPlayers) return false;
+    if (noPassword && r.password) return false;
+    if (lowPing && (r.ping === null || r.ping > 80)) return false;
 
+    // 1. 原生 sv_tags 标签过滤（兼容逗号/空格多标签组合）
+    const rawTags = tagFilter.trim().toLowerCase();
+    if (rawTags) {
+      const wantedTags = rawTags.split(/[,，\s]+/).filter(Boolean);
+      const tagBlob = `${r.tags.join(' ')} ${r.gameDesc} ${r.name} ${r.modeId}`.toLowerCase();
+      if (!wantedTags.every((wt) => tagBlob.includes(wt))) return false;
+    }
+
+    // 2. 突破游戏内限制的全字段自由搜索（名称 / 游戏列 / 中文战役名 / 地图代码 / IP:端口 / 标签）
     const kw = q.trim().toLowerCase();
     if (!kw) return true;
-    const campName = campaignOf(s.map)?.name ?? '';
-    const haystack = `${s.name} ${s.gameDesc} ${s.map} ${campName} ${s.addr} ${s.connectAddr} ${s.tags.join(' ')} ${s.mode}`.toLowerCase();
+    const haystack = `${r.name} ${r.gameDesc} ${r.campName} ${r.map} ${r.connectAddr} ${r.addr} ${r.tags.join(' ')} ${r.mode}`.toLowerCase();
     return kw.split(/\s+/).every((part) => haystack.includes(part));
   }
 
-  const filteredDiscovered = $derived.by((): DiscoveredServer[] => {
-    const list = activeDiscoveredPool.filter(matchDiscovered);
-    return [...list].sort((a, b) => {
+  const unifiedSortedRows = $derived.by((): UnifiedRow[] => {
+    const filtered = rawTabPool.filter(matchRow);
+    const mult = sortDir === 'asc' ? 1 : -1;
+
+    return [...filtered].sort((a, b) => {
+      // 未响应离线节点始终垫底，不干扰有效排序
       if (a.responded !== b.responded) return Number(b.responded) - Number(a.responded);
-      if (sort === 'players') return b.players - a.players || (a.ping ?? 9999) - (b.ping ?? 9999);
-      if (sort === 'recent') return (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || (a.ping ?? 9999) - (b.ping ?? 9999);
-      if (sort === 'name') return a.name.localeCompare(b.name, 'zh');
-      return (a.ping ?? 9999) - (b.ping ?? 9999) || b.players - a.players;
+
+      if (sortField === 'players') {
+        const diff = (a.players - b.players) * mult;
+        if (diff !== 0) return diff;
+        return (a.ping ?? 9999) - (b.ping ?? 9999);
+      }
+      if (sortField === 'ping') {
+        // 无实测延迟的排在有实测延迟后面
+        const aHas = a.ping !== null;
+        const bHas = b.ping !== null;
+        if (aHas !== bHas) return aHas ? -1 : 1;
+        const diff = ((a.ping ?? 9999) - (b.ping ?? 9999)) * mult;
+        if (diff !== 0) return diff;
+        return b.players - a.players;
+      }
+      if (sortField === 'recent') {
+        const diff = ((a.lastPlayed ?? 0) - (b.lastPlayed ?? 0)) * mult;
+        if (diff !== 0) return diff;
+        return b.players - a.players;
+      }
+      if (sortField === 'game') {
+        return mult * a.gameDesc.localeCompare(b.gameDesc, 'zh') || b.players - a.players;
+      }
+      if (sortField === 'map') {
+        const am = a.campName || a.map;
+        const bm = b.campName || b.map;
+        return mult * am.localeCompare(bm, 'zh') || b.players - a.players;
+      }
+      return mult * a.name.localeCompare(b.name, 'zh') || (a.ping ?? 9999) - (b.ping ?? 9999);
     });
   });
 
-  const discoveredOnlineCount = $derived(activeDiscoveredPool.filter((s) => s.responded).length);
-  const discoveredPlayerSum = $derived(activeDiscoveredPool.reduce((n, s) => n + (s.responded ? s.players : 0), 0));
+  const visibleRows = $derived(unifiedSortedRows.slice(0, renderLimit));
+  const onlineTotal = $derived(rawTabPool.filter((r) => r.responded).length);
+  const activePlayersTotal = $derived(rawTabPool.reduce((n, r) => n + (r.responded ? r.players : 0), 0));
 
-  function quickJoinDiscovered() {
-    const best = filteredDiscovered
+  // ---------- 操作：收藏、连接、快速加入 ----------
+  async function toggleRowStar(r: UnifiedRow) {
+    if (starringAddr) return;
+    starringAddr = r.addr;
+    try {
+      const existing = findSavedAddr(r.addr, r.connectAddr);
+      if (existing) {
+        await app.toggleFavorite(existing.id);
+      } else {
+        await serverApi.favoriteDiscovered(r.addr, r.connectAddr, '');
+        await app.refresh();
+        app.toast(`已加入收藏 · ${r.name}`);
+      }
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      starringAddr = '';
+    }
+  }
+
+  function toServerModel(r: UnifiedRow): Server {
+    const saved = findSavedAddr(r.addr, r.connectAddr);
+    if (saved && saved.status === 'online') return saved;
+    return {
+      id: saved?.id ?? `live:${r.addr}`,
+      name: r.name,
+      addr: r.addr,
+      connectAddr: r.connectAddr,
+      map: r.map,
+      mode: r.mode,
+      modeId: r.modeId,
+      gameDesc: r.gameDesc,
+      players: r.responded ? r.players : null,
+      maxPlayers: r.responded ? r.maxPlayers : null,
+      bots: r.bots,
+      ping: r.ping,
+      tags: r.tags,
+      vac: r.vac,
+      password: r.password,
+      favorite: r.starred,
+      status: r.responded ? 'online' : 'timeout',
+      checkedAt: discovery?.refreshedAt ?? null,
+      lastSeen: r.lastPlayed ? new Date(r.lastPlayed * 1000).toISOString() : null,
+      error: r.responded ? '' : '当前未响应 A2S 探测',
+      label: saved?.label ?? '',
+      gamePort: null,
+      lastPlayed: r.lastPlayed,
+    };
+  }
+
+  function connectRow(r: UnifiedRow) {
+    const sv = toServerModel(r);
+    if (app.launchState === 'running' || (r.vac && app.insecureLaunch) || !r.responded) {
+      void app.copyServer(sv);
+      return;
+    }
+    void app.connectServer(sv.id, sv);
+  }
+
+  function quickJoinCurrent() {
+    const best = unifiedSortedRows
       .filter((s) => s.responded && !s.password && s.maxPlayers > 0 && s.players < s.maxPlayers)
       .sort((a, b) => b.players - a.players || (a.ping ?? 9999) - (b.ping ?? 9999))[0];
     if (!best) {
       app.toast('当前筛选结果里没有在线、有空位且无密码的服务器');
       return;
     }
-    connectDiscovered(best);
+    connectRow(best);
+  }
+
+  const pingTone = (ping: number | null, live: boolean): 'emerald' | 'amber' | 'coral' | 'none' =>
+    !live || ping === null ? 'none' : ping <= 65 ? 'emerald' : ping <= 115 ? 'amber' : 'coral';
+
+  function formatDuration(sec: number): string {
+    const s = Math.max(0, Math.round(sec));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const remS = s % 60;
+    if (m < 60) return `${m}m ${String(remS).padStart(2, '0')}s`;
+    const h = Math.floor(m / 60);
+    const remM = m % 60;
+    return `${h}h ${String(remM).padStart(2, '0')}m`;
   }
 
   function formatLastPlayed(ts?: number): string {
-    if (!ts) return '';
+    if (!ts) return '—';
     const diffMin = Math.max(0, Math.round((Date.now() - ts * 1000) / 60000));
-    if (diffMin < 1) return '刚刚玩过';
+    if (diffMin < 1) return '刚刚';
     if (diffMin < 60) return `${diffMin} 分钟前`;
     if (diffMin < 1440) return `${Math.round(diffMin / 60)} 小时前`;
     if (diffMin < 43200) return `${Math.round(diffMin / 1440)} 天前`;
@@ -323,155 +601,7 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
-  // ---------- 原有「我的合集」自定义分组与拖拽逻辑完整保留 ----------
-  const group = $derived(view === ALL || view === FAV ? undefined : app.serverSection(view));
-  $effect(() => { if (view !== ALL && view !== FAV && !app.serverSection(view)) view = ALL; });
-  const custom = $derived(group && !group.loose ? app.serverGroup(group.id) : undefined);
-  const multi = $derived(!group && app.serverLayout.groups.length > 0);
-  const full = (s: Server) => s.players !== null && s.maxPlayers !== null && s.maxPlayers > 0 && s.players >= s.maxPlayers;
-  const filtering = $derived(!!q.trim() || mode !== '全部' || hideEmpty || hideFull || noPassword || lowPing);
-  const match = (s: Server) => {
-    const k = q.trim().toLowerCase();
-    return (
-      (mode === '全部' || s.mode === mode) &&
-      (!hideEmpty || (s.players ?? 0) > 0) &&
-      (!hideFull || !full(s)) &&
-      (!noPassword || !s.password) &&
-      (!lowPing || (s.ping !== null && s.ping <= 80)) &&
-      (!k || `${s.name} ${s.gameDesc ?? ''} ${s.map} ${campaignOf(s.map)?.name ?? ''} ${s.addr} ${(s.tags ?? []).join(' ')} ${s.label}`.toLowerCase().includes(k))
-    );
-  };
-  const sorters: Record<Exclude<Sort, 'custom'>, (a: Server, b: Server) => number> = {
-    players: (a, b) => (b.players ?? -1) - (a.players ?? -1) || (a.ping ?? Infinity) - (b.ping ?? Infinity),
-    ping: (a, b) => (a.ping ?? Infinity) - (b.ping ?? Infinity),
-    recent: (a, b) => (b.lastPlayed ?? 0) - (a.lastPlayed ?? 0) || (a.ping ?? Infinity) - (b.ping ?? Infinity),
-    name: (a, b) => a.name.localeCompare(b.name, 'zh'),
-  };
-  type Shown = ServerSection & { shown: Server[] };
-  const sections = $derived.by((): Shown[] => {
-    const src = group ? [group] : app.serverSections;
-    return src
-      .map((sec) => {
-        let shown = sec.servers.filter((s) => (view !== FAV || s.favorite) && match(s));
-        if (sort !== 'custom') shown = [...shown].sort(sorters[sort]);
-        return { ...sec, shown };
-      })
-      .filter((sec) => group || sec.shown.length || (view === ALL && !sec.loose && !filtering));
-  });
-  const visible = $derived(sections.flatMap((sec) => (multi && collapsed.has(sec.id) ? [] : sec.shown.map((s) => s.id))));
-  const pool = $derived(group ? group.servers : view === FAV ? app.servers.filter((s) => s.favorite) : app.servers);
-  const stat = (list: Server[]) => ({
-    total: list.length,
-    online: list.filter((s) => s.status === 'online' || (s.status === 'querying' && s.players !== null)).length,
-    players: list.reduce((n, s) => n + (s.players ?? 0), 0),
-  });
-  const totals = $derived(stat(pool));
-  const favCount = $derived(app.servers.filter((s) => s.favorite).length);
-  const looseCount = $derived(app.serverSection(LOOSE)?.servers.length ?? 0);
-  const title = $derived(group ? group.name : view === FAV ? '已存收藏' : '我的合集服务器');
-  function go(next: string) {
-    if (next !== view && listEl) listEl.scrollTop = 0;
-    view = next; selected = []; edit = null; formError = '';
-  }
-
-  const pad = (n: number | undefined) => String(n ?? 0).padStart(2, '0');
-  const hasData = (s: Server) => s.status === 'online' || (s.status === 'querying' && s.players !== null);
-  const copyOnly = (s: Server) => app.launchState === 'running' || (s.vac === true && app.insecureLaunch);
-  const connectBlock = (s: Server): string =>
-    s.status !== 'online'
-      ? s.status === 'querying' ? '正在探测' : '服务器不在线'
-      : app.launchState !== 'idle' ? '游戏正在启动' : app.busy ? `正在${app.busy}` : '';
-  function connect(s: Server) {
-    if (copyOnly(s)) return app.copyServer(s);
-    if (!connectBlock(s)) void app.connectServer(s.id);
-  }
-  function ago(iso: string) {
-    const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
-    return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前`;
-  }
-  const dur = (sec: number) => (sec < 60 ? `${Math.max(0, Math.round(sec))}s` : sec < 3600 ? `${(sec / 60).toFixed(1)}m` : `${(sec / 3600).toFixed(1)}h`);
-  const meta = (s: Server) =>
-    hasData(s)
-      ? [s.gameDesc && s.gameDesc !== 'Left 4 Dead 2' ? s.gameDesc : '', s.mode !== '未知' ? s.mode : '', s.vac === true ? 'VAC' : s.vac === false ? '非 VAC' : '', s.bots ? `${s.bots} Bot` : ''].filter(Boolean).join(' · ') || s.addr
-      : s.addr;
-  const artOfMap = (mapCode: string, fallbackAddr: string) => {
-    const m = /^(c\d{1,2})m\d_/i.exec(mapCode ?? '');
-    return coverArt(m ? m[1].toLowerCase() : mapCode || fallbackAddr);
-  };
-  const artOf = (s: Server) => artOfMap(s.map, s.addr);
-  const bars = (ping: number | null, live: boolean) => (!live || ping === null ? 0 : ping <= 60 ? 3 : ping <= 110 ? 2 : 1);
-  const SEATS = 16;
-  const tip = (s: Server) => [
-    s.name,
-    s.addr + (s.connectAddr && s.connectAddr !== s.addr ? ` → ${s.connectAddr}` : ''),
-    s.checkedAt ? `探测于 ${new Date(s.checkedAt).toLocaleTimeString('zh-CN', { hour12: false })}` : '',
-    s.error,
-  ].filter(Boolean).join('\n');
-  const listText = (name: string, list: Server[]) => `${name}\n${list.map((s, i) => `${i + 1}. ${s.name}  connect ${s.connectAddr ?? s.addr}`).join('\n')}`;
-  function quickJoin(list: Server[]) {
-    const best = app.bestServer(list);
-    if (!best) return app.toast('没有在线、有空位且无密码的服务器');
-    connect(best);
-  }
-
-  // ---------- 选择、编辑、菜单、拖拽（我的合集模式） ----------
-  let selected = $state<string[]>([]);
-  let anchor: string | null = null;
-  const selecting = $derived(browserTab === 'collections' && selected.length > 0);
-  $effect(() => {
-    const alive = new Set(app.servers.map((s) => s.id));
-    if (selected.some((id) => !alive.has(id))) selected = selected.filter((id) => alive.has(id));
-  });
-  function pick(id: string, range = false) {
-    if (range && anchor && visible.includes(anchor) && visible.includes(id)) {
-      const [a, b] = [visible.indexOf(anchor), visible.indexOf(id)].sort((x, y) => x - y);
-      selected = [...new Set([...selected, ...visible.slice(a, b + 1)])];
-      return;
-    }
-    selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
-    anchor = id;
-  }
-  const targets = (id: string) => (selected.includes(id) ? [...selected] : [id]);
-  const serversOf = (ids: string[]) => ids.map((id) => app.servers.find((s) => s.id === id)).filter((s): s is Server => !!s);
-  const fromCardControl = (e: Event) => (e.target as Element).closest('button, input, select, a, .roster');
-  function onCardClick(e: MouseEvent, id: string) {
-    if (suppressClick || fromCardControl(e)) return;
-    if (e.shiftKey) pick(id, true);
-    else if (e.ctrlKey || e.metaKey || selecting) pick(id);
-  }
-
-  type Edit = { kind: 'group' | 'new-group' | 'server' | 'title'; id?: string } | null;
-  let edit = $state<Edit>(null);
-  let editValue = $state('');
-  function startEdit(next: NonNullable<Edit>, value: string) { edit = next; editValue = value; }
-  function commit() {
-    if (!edit) return;
-    const v = editValue.trim();
-    const e = edit;
-    edit = null;
-    if (e.kind === 'server' && e.id) void app.renameServer(e.id, v);
-    else if (!v) return;
-    else if ((e.kind === 'group' || e.kind === 'title') && e.id) app.renameServerGroup(e.id, v);
-    else if (e.kind === 'new-group') { const g = app.createServerGroup(v); if (g) go(g.id); }
-  }
-  function onEditKey(e: KeyboardEvent) {
-    e.stopPropagation();
-    if (e.key === 'Enter') commit();
-    if (e.key === 'Escape') edit = null;
-  }
-  function focus(node: HTMLInputElement) { node.focus(); node.select(); }
-  function renameServer(s: Server) { startEdit({ kind: 'server', id: s.id }, s.label); }
-  function moveTo(ids: string[], gid: string) {
-    const list = ids.filter((id) => app.serverPlace.get(id)?.group !== gid);
-    if (!list.length) return;
-    app.moveServers(list, gid);
-    app.toast(`${list.length} 台服务器移到${gid === LOOSE ? '未分组' : `「${app.serverGroup(gid)?.name}」`}`);
-  }
-  function newGroupWith(ids: string[]) {
-    const g = app.createServerGroup(app.freshServerGroupName(), ids);
-    if (g) startEdit({ kind: 'group', id: g.id }, g.name);
-  }
-
+  // ---------- 我的合集管理（新建合集、手动添加 IP、右键菜单） ----------
   let menu = $state<MenuState>(null);
   const closeMenu = () => (menu = null);
   function menuAt(e: MouseEvent, items: MenuItem[]) {
@@ -482,264 +612,151 @@
     const r = el.getBoundingClientRect();
     menu = { x: r.left, y: r.bottom + 4, items };
   }
-  function moveItems(ids: string[]): MenuItem[] {
-    const where = new Set(ids.map((id) => app.serverPlace.get(id)?.group));
-    const only = where.size === 1 ? [...where][0] : null;
-    return [
-      ...app.serverLayout.groups.map((g): MenuItem => ({ label: g.name, current: only === g.id, run: () => moveTo(ids, g.id) })),
-      { label: '未分组', current: only === LOOSE, run: () => moveTo(ids, LOOSE) },
-      { kind: 'sep' },
-      { label: '新建合集…', icon: Plus, run: () => newGroupWith(ids) },
-    ];
-  }
-  function serverItems(ids: string[]): MenuItem[] {
-    const list = serversOf(ids);
-    if (!list.length) return [];
-    const one = list.length === 1 ? list[0] : null;
-    const allFav = list.every((s) => s.favorite);
-    const n = list.length;
-    const items: MenuItem[] = [];
-    if (one) {
-      items.push(copyOnly(one)
-        ? { label: '复制连接命令', icon: Copy, hint: '双击', run: () => app.copyServer(one) }
-        : { label: full(one) ? '已满 · 仍然连接' : '启动并连接', icon: Play, hint: '双击', disabled: connectBlock(one) || false, run: () => app.connectServer(one.id) });
-      if (!copyOnly(one)) items.push({ label: '复制连接命令', icon: Copy, run: () => app.copyServer(one) });
-      items.push({ label: '复制查询地址', run: () => app.copyText(one.addr, '已复制地址') });
-    } else {
-      items.push({ label: `复制 ${n} 条连接命令`, icon: Copy, run: () => app.copyText(listText('服务器', list), `已复制 ${n} 条连接命令`) });
-    }
-    items.push({ label: one ? '刷新' : `刷新 ${n} 台`, icon: RefreshCw, run: () => app.refreshServers(list.map((s) => s.id)) });
-    items.push({ kind: 'sep' });
-    items.push({ label: allFav ? '取消收藏' : '收藏', icon: Star, hint: 'F', run: () => app.setServersFavorite(list.map((s) => s.id), !allFav) });
-    items.push({ label: '移动到', icon: FolderInput, items: moveItems(list.map((s) => s.id)) });
-    if (one) items.push({ label: '编辑备注', icon: Pencil, hint: 'F2', run: () => renameServer(one) });
-    if (one?.label) items.push({ label: '清除备注，恢复原名', run: () => app.renameServer(one.id, '', true) });
-    if (!one) items.push({ label: '用这些新建合集', icon: Plus, run: () => newGroupWith(list.map((s) => s.id)) });
-    items.push({ kind: 'sep' });
-    items.push({ label: one ? '从列表移除' : `移除 ${n} 台`, icon: Trash2, hint: 'Del', danger: true, run: () => app.removeServers(list.map((s) => s.id)) });
-    return items;
-  }
-  function groupItems(gid: string, where: 'side' | 'main'): MenuItem[] {
-    const sec = app.serverSection(gid);
-    if (!sec) return [];
-    const g = app.serverGroup(gid);
-    const i = app.serverLayout.groups.findIndex((x) => x.id === gid);
-    const items: MenuItem[] = [
-      { label: '快速加入', icon: Zap, disabled: app.bestServer(sec.servers) ? false : '没有在线、有空位且无密码的服务器', run: () => quickJoin(sec.servers) },
-      { label: '刷新本组', icon: RefreshCw, disabled: sec.servers.length ? false : '合集是空的', run: () => app.refreshServers(sec.servers.map((s) => s.id)) },
-      { label: '复制全部连接命令', icon: Copy, disabled: sec.servers.length ? false : '合集是空的', run: () => app.copyText(listText(sec.name, sec.servers), `已复制 ${sec.servers.length} 条连接命令`) },
-      { label: '全选本组', disabled: sec.servers.length ? false : '合集是空的', run: () => { if (view !== gid && !multi) go(gid); selected = sec.servers.map((s) => s.id); } },
-    ];
-    if (g) {
-      items.push(
-        { kind: 'sep' },
-        { label: '重命名', icon: Pencil, run: () => startEdit({ kind: where === 'side' || !custom ? 'group' : 'title', id: gid }, g.name) },
-        { label: '上移', icon: ChevronUp, disabled: i > 0 ? false : '已在最前', run: () => app.shiftServerGroup(gid, -1) },
-        { label: '下移', icon: ChevronDown, disabled: i < app.serverLayout.groups.length - 1 ? false : '已在最后', run: () => app.shiftServerGroup(gid, 1) },
-        { kind: 'sep' },
-        { label: '删除合集', hint: '服务器移到未分组', icon: Trash2, danger: true, run: () => app.deleteServerGroup(gid) },
-        { label: '删除合集和其中的服务器…', danger: true, disabled: sec.servers.length ? false : '合集是空的', run: () => app.deleteServerGroupWithServers(gid) },
-      );
-    }
-    return items;
-  }
 
-  type Over = { kind: 'group'; gid: string } | { kind: 'fav' } | { kind: 'slot'; gid: string; card: string | null; after: boolean };
-  let drag = $state<{ ids: string[]; x: number; y: number; over: Over | null } | null>(null);
-  let press: { id: string; x: number; y: number } | null = null;
-  let suppressClick = false;
-  function canDropGroup(gid: string) { return !!drag && drag.ids.some((id) => app.serverPlace.get(id)?.group !== gid); }
-  function canDropFav() { return !!drag && serversOf(drag.ids).some((s) => !s.favorite); }
-  function onPress(e: PointerEvent, id: string) {
-    if (browserTab !== 'collections' || e.button !== 0 || edit || fromCardControl(e)) return;
-    press = { id, x: e.clientX, y: e.clientY };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onRelease, { once: true });
-    window.addEventListener('pointercancel', endDrag, { once: true });
+  type Edit = { kind: 'group' | 'new-group' | 'server'; id?: string } | null;
+  let edit = $state<Edit>(null);
+  let editValue = $state('');
+  function startEdit(next: NonNullable<Edit>, value: string) { edit = next; editValue = value; }
+  function commitEdit() {
+    if (!edit) return;
+    const v = editValue.trim();
+    const e = edit;
+    edit = null;
+    if (e.kind === 'server' && e.id) void app.renameServer(e.id, v);
+    else if (!v) return;
+    else if (e.kind === 'group' && e.id) app.renameServerGroup(e.id, v);
+    else if (e.kind === 'new-group') { const g = app.createServerGroup(v); if (g) view = g.id; }
   }
-  function onMove(e: PointerEvent) {
-    if (!press) return;
-    if (!drag) {
-      if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 6) return;
-      const ids = selected.includes(press.id) ? visible.filter((id) => selected.includes(id)) : [press.id];
-      drag = { ids: ids.length ? ids : [press.id], x: 0, y: 0, over: null };
-      document.documentElement.classList.add('dragging-servers');
-    }
-    drag.x = e.clientX; drag.y = e.clientY;
-    hit(e.clientX, e.clientY);
-    if (!scrollRaf) scrollRaf = requestAnimationFrame(autoScroll);
+  function onEditKey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === 'Enter') commitEdit();
+    if (e.key === 'Escape') edit = null;
   }
-  let listEl = $state<HTMLDivElement>();
-  let scrollRaf = 0;
-  function autoScroll() {
-    scrollRaf = 0;
-    if (!drag || !listEl) return;
-    const r = listEl.getBoundingClientRect(), edge = 48, { x, y } = drag;
-    if (x < r.left || x > r.right) return;
-    const d = y < r.top + edge ? y - (r.top + edge) : y > r.bottom - edge ? y - (r.bottom - edge) : 0;
-    if (!d) return;
-    const before = listEl.scrollTop;
-    listEl.scrollTop += Math.sign(d) * Math.min(20, 4 + Math.abs(d) / 3);
-    if (listEl.scrollTop === before) return;
-    hit(x, y);
-    scrollRaf = requestAnimationFrame(autoScroll);
-  }
-  function hit(x: number, y: number) {
-    if (!drag) return;
-    const el = document.elementFromPoint(x, y);
-    const key = el?.closest('[data-drop]')?.getAttribute('data-drop');
-    let over: Over | null = null;
-    if (key === FAV) over = canDropFav() ? { kind: 'fav' } : null;
-    else if (key) over = canDropGroup(key.slice(2)) ? { kind: 'group', gid: key.slice(2) } : null;
-    else {
-      const card = el?.closest<HTMLElement>('[data-card]');
-      const zone = card ?? el?.closest<HTMLElement>('[data-zone]');
-      const gid = card?.dataset.group ?? zone?.dataset.zone;
-      if (gid && sort === 'custom') {
-        if (card && drag.ids.includes(card.dataset.card!)) over = null;
-        else if (card) { const r = card.getBoundingClientRect(); over = { kind: 'slot', gid, card: card.dataset.card!, after: x > r.left + r.width / 2 }; }
-        else over = { kind: 'slot', gid, card: null, after: true };
-      } else if (gid) over = canDropGroup(gid) ? { kind: 'group', gid } : null;
-    }
-    drag.over = over;
-  }
-  function onRelease() {
-    if (drag) {
-      suppressClick = true;
-      setTimeout(() => (suppressClick = false));
-      const { ids, over } = drag;
-      if (over?.kind === 'fav') void app.setServersFavorite(ids, true);
-      else if (over?.kind === 'group') moveTo(ids, over.gid);
-      else if (over?.kind === 'slot') {
-        const from = new Set(ids.map((id) => app.serverPlace.get(id)?.group));
-        const rest = (app.serverSection(over.gid)?.servers ?? []).map((s) => s.id).filter((id) => !ids.includes(id));
-        const index = over.card ? rest.indexOf(over.card) + (over.after ? 1 : 0) : rest.length;
-        app.moveServers(ids, over.gid, index);
-        if (from.size > 1 || !from.has(over.gid)) app.toast(`${ids.length} 台服务器移到${over.gid === LOOSE ? '未分组' : `「${app.serverGroup(over.gid)?.name}」`}`);
+  function focusInput(node: HTMLInputElement) { node.focus(); node.select(); }
+
+  function rowMenuItems(r: UnifiedRow): MenuItem[] {
+    const copyMode = app.launchState === 'running' || (r.vac && app.insecureLaunch) || !r.responded;
+    const items: MenuItem[] = [
+      { label: '查看服务器与在线玩家详情', icon: Users, run: () => void inspectRow(r) },
+      copyMode
+        ? { label: `复制 connect ${r.connectAddr}`, icon: Copy, run: () => void app.copyText(`connect ${r.connectAddr}`, '已复制连接命令') }
+        : { label: '启动并直连进入服务器', icon: Play, run: () => connectRow(r) },
+      { label: '复制 connect 连接命令', icon: Copy, run: () => void app.copyText(`connect ${r.connectAddr}`, '已复制连接命令') },
+      { label: '复制 IP:端口', run: () => void app.copyText(r.connectAddr, '已复制服务器地址') },
+      { kind: 'sep' },
+      { label: r.starred ? '取消收藏' : '加入收藏', icon: Star, run: () => void toggleRowStar(r) },
+    ];
+    if (r.savedId) {
+      const sid = r.savedId;
+      const sv = app.servers.find((x) => x.id === sid);
+      if (sv) {
+        items.push({
+          label: '移动到合集',
+          icon: FolderInput,
+          items: [
+            ...app.serverLayout.groups.map((g): MenuItem => ({
+              label: g.name,
+              current: app.serverPlace.get(sid)?.group === g.id,
+              run: () => app.moveServers([sid], g.id),
+            })),
+            { label: '未分组', current: app.serverPlace.get(sid)?.group === LOOSE, run: () => app.moveServers([sid], LOOSE) },
+          ],
+        });
+        items.push({ label: '编辑自定义备注', icon: Pencil, run: () => startEdit({ kind: 'server', id: sid }, sv.label) });
+        items.push({ kind: 'sep' });
+        items.push({ label: '从我的合集移除', icon: Trash2, danger: true, run: () => void app.removeServers([sid]) });
       }
     }
-    endDrag();
+    return items;
   }
-  function endDrag() {
-    window.removeEventListener('pointermove', onMove);
-    window.removeEventListener('pointerup', onRelease);
-    window.removeEventListener('pointercancel', endDrag);
-    document.documentElement.classList.remove('dragging-servers');
-    cancelAnimationFrame(scrollRaf); scrollRaf = 0;
-    press = null; drag = null;
-  }
-  $effect(() => endDrag);
-  const groupName = (gid: string) => (gid === LOOSE ? '未分组' : `「${app.serverGroup(gid)?.name}」`);
-  const dragLabel = $derived.by(() => {
-    if (!drag) return '';
-    const what = drag.ids.length === 1 ? serversOf(drag.ids)[0]?.name ?? '1 台' : `${drag.ids.length} 台服务器`;
-    const o = drag.over;
-    if (!o) return `${what} · 拖到合集、收藏或其他卡片之间`;
-    if (o.kind === 'fav') return `${what} 加入收藏`;
-    if (o.kind === 'group') return `${what} 移到${groupName(o.gid)}`;
-    const same = drag.ids.every((id) => app.serverPlace.get(id)?.group === o.gid);
-    return same ? `${what} · 调整顺序` : `${what} 移到${groupName(o.gid)}`;
-  });
-  const insertAt = (s: Server, gid: string, last: boolean): 'before' | 'after' | null => {
-    const o = drag?.over;
-    if (!o || o.kind !== 'slot' || o.gid !== gid) return null;
-    if (o.card === s.id) return o.after ? 'after' : 'before';
-    return o.card === null && last ? 'after' : null;
-  };
 
-  // ---------- 手动添加服务器 ----------
+  function groupMenuItems(gid: string): MenuItem[] {
+    const sec = app.serverSection(gid);
+    const g = app.serverGroup(gid);
+    if (!sec || !g) return [];
+    return [
+      { label: '重命名合集', icon: Pencil, run: () => startEdit({ kind: 'group', id: gid }, g.name) },
+      { kind: 'sep' },
+      { label: '删除合集（服务器保留在未分组）', icon: Trash2, danger: true, run: () => app.deleteServerGroup(gid) },
+    ];
+  }
+
+  // 手动添加 IP 表单
   const HOST = String.raw`(?:\d{1,3}(?:\.\d{1,3}){3}|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+)`;
   const HOSTPORT = new RegExp(`${HOST}:\\d{1,5}(?:-\\d{1,5})?`, 'gi');
   const BARE = new RegExp(`^${HOST}$`, 'i');
   function parseAddresses(text: string) {
     const list: string[] = [];
-    let bad = 0;
     for (const raw of text.split(/[\r\n,;，；]+/)) {
       const line = raw.trim();
       if (!line) continue;
       let found = [...line.matchAll(/connect\s+([^\s;"']+)/gi)].map((m) => m[1]);
       if (!found.length) found = line.match(HOSTPORT) ?? [];
       if (!found.length && BARE.test(line)) found = [line];
-      if (!found.length) { bad++; continue; }
       for (const a of found) {
         const r = a.match(/^(.+):(\d{1,5})-(\d{1,5})$/);
         if (!r) { list.push(a); continue; }
         const from = +r[2], to = +r[3];
-        if (to < from || to - from >= 32) { bad++; continue; }
-        for (let p = from; p <= to; p++) list.push(`${r[1]}:${p}`);
+        if (to >= from && to - from < 32) for (let p = from; p <= to; p++) list.push(`${r[1]}:${p}`);
       }
     }
-    return { list: [...new Set(list)], bad };
+    return [...new Set(list)];
   }
-  let address = $state('');
-  let label = $state('');
-  let gamePort = $state('');
-  let advanced = $state(false);
-  let multiline = $state(false);
-  let adding = $state<{ done: number; total: number } | null>(null);
   let addOpen = $state(false);
-  let addressField = $state<HTMLInputElement | HTMLTextAreaElement>();
-  const showAdd = $derived(addOpen || (browserTab === 'collections' && !app.servers.length));
+  let address = $state('');
+  let targetGroup = $state<string>(LOOSE);
+  let adding = $state(false);
   let formError = $state('');
-  let target = $state<string>(LOOSE);
-  const addTarget = $derived(group ? group.id : app.serverGroup(target) ? target : LOOSE);
-  const parsed = $derived(parseAddresses(address));
-  const batch = $derived(parsed.list.length > 1);
-  async function toggleAdd() {
+  let addressInput = $state<HTMLInputElement>();
+
+  async function toggleAddBar() {
     addOpen = !addOpen;
-    if (addOpen) { await tick(); addressField?.focus(); }
-  }
-  function onPaste(e: ClipboardEvent) {
-    const text = e.clipboardData?.getData('text') ?? '';
-    if (!/[\r\n]/.test(text.trim())) return;
-    e.preventDefault();
-    address = text.trim();
-    multiline = true;
-  }
-  async function add() {
-    const addresses = parsed.list.length ? parsed.list : [address.trim()];
-    if (adding || !addresses[0]) return;
-    const room = 100 - app.servers.length;
-    if (addresses.length > room) { formError = `最多保存 100 台服务器，还能添加 ${Math.max(0, room)} 台。`; return; }
-    addOpen = true;
-    adding = { done: 0, total: addresses.length }; formError = '';
-    const { added, failed } = await app.addServers(addresses, { label, gamePort, groupId: addTarget, onProgress: (d) => { if (adding) adding.done = d; } });
-    adding = null;
-    if (failed.length) {
-      address = failed.map((f) => f.address).join('\n');
-      multiline = failed.length > 1;
-      formError = failed.length === 1 ? failed[0].message : failed.slice(0, 4).map((f) => `${f.address}：${f.message}`).join('\n') + (failed.length > 4 ? `\n…另 ${failed.length - 4} 条` : '');
-    } else { address = ''; multiline = false; }
-    if (added.length) { label = ''; gamePort = ''; advanced = false; void refreshDiscovery(true); }
-    if (addresses.length > 1 && added.length) app.toast(`已添加 ${added.length} 台到${groupName(addTarget)}`);
+    if (addOpen) {
+      await tick();
+      addressInput?.focus();
+    }
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (browserTab !== 'collections' || app.friendsOpen || menu || app.confirmation || edit || app.route !== 'servers' || (e.target as Element).closest?.('input, select, textarea, .ctx-menu')) return;
-    const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-card]')?.dataset.card;
-    const ids = selected.length ? [...selected] : focused ? [focused] : [];
-    if (e.key === 'Escape') { if (drag) endDrag(); else selected = []; return; }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && visible.length) { e.preventDefault(); selected = [...visible]; return; }
-    if (!ids.length || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Delete') { e.preventDefault(); void app.removeServers(ids); }
-    else if (e.key.toLowerCase() === 'f') { e.preventDefault(); const list = serversOf(ids); void app.setServersFavorite(ids, !list.every((s) => s.favorite)); }
-    else if (e.key === 'F2' && ids.length === 1) { e.preventDefault(); const s = serversOf(ids)[0]; if (s) renameServer(s); }
-  }
-  function onCardKey(e: KeyboardEvent, s: Server) {
-    if ((e.target as Element) !== e.currentTarget) return;
-    if (e.key === 'Enter') { e.preventDefault(); connect(s); }
-    else if (e.key === ' ') { e.preventDefault(); pick(s.id, e.shiftKey); }
-    else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault();
-      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-      menu = { x: r.left + 24, y: r.top + 24, items: serverItems(targets(s.id)) };
+  async function submitAddIp() {
+    const list = parseAddresses(address);
+    const targets = list.length ? list : [address.trim()];
+    if (adding || !targets[0]) return;
+    adding = true;
+    formError = '';
+    const { added, failed } = await app.addServers(targets, { groupId: group ? group.id : targetGroup });
+    adding = false;
+    if (failed.length) {
+      formError = failed[0].message;
+    } else {
+      address = '';
+      addOpen = false;
+      browserTab = 'collections';
+      if (added.length) app.toast(`已添加 ${added.length} 台服务器到我的合集`);
     }
   }
 
   function handleRefreshCurrent() {
-    if (browserTab === 'collections') void app.refreshServers(pool.map((s) => s.id));
+    if (browserTab === 'collections') void app.refreshServers();
     else if (browserTab === 'friends') void refreshFriends();
     else void refreshDiscovery(true);
+    if (activeInspectRow) void inspectRow(activeInspectRow, true);
+  }
+
+  function resetAllFilters() {
+    q = '';
+    tagFilter = '';
+    mode = '全部';
+    hideEmpty = false;
+    hideFull = false;
+    noPassword = false;
+    lowPing = false;
+  }
+
+  function onWindowKeydown(e: KeyboardEvent) {
+    if (e.key === 'Escape' && activeInspectRow && !menu && !app.confirmation) {
+      e.preventDefault();
+      closeInspector();
+    }
   }
 
   onMount(() => {
@@ -748,216 +765,19 @@
     void app.refreshServers();
     const timer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      if (autoRefresh) {
-        if (browserTab === 'collections') void app.refreshServers();
-        else if (browserTab === 'friends') void refreshFriends();
-        else void refreshDiscovery(true);
-      }
+      if (autoRefresh) handleRefreshCurrent();
     }, 30000);
     return () => clearInterval(timer);
   });
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onWindowKeydown} />
 
-{#snippet discoveredCard(d: DiscoveredServer)}
-  {@const live = d.responded}
-  {@const isFull = live && d.maxPlayers > 0 && d.players >= d.maxPlayers}
-  {@const camp = d.map ? campaignOf(d.map) : null}
-  {@const sig = bars(d.ping, live)}
-  {@const starred = isStarred(d)}
-  {@const copyMode = app.launchState === 'running' || (d.vac && app.insecureLaunch) || !live}
-  {@const visibleTags = d.tags.filter((t) => t !== 'empty' && t !== 'full' && t !== 'secure' && t !== 'insecure').slice(0, 4)}
-  <div
-    class="dcard"
-    class:off={!live}
-    class:full={isFull}
-    class:warm={live && !isFull && d.maxPlayers > 0 && d.players / d.maxPlayers >= 0.75}
-    role="button"
-    tabindex="0"
-    ondblclick={() => connectDiscovered(d)}
-    onkeydown={(e) => { if (e.key === 'Enter') connectDiscovered(d); }}
-  >
-    <i class="beam-line" aria-hidden="true"></i>
-    <div class="banner">
-      <img src={artOfMap(d.map, d.addr)} alt="" draggable="false" decoding="async" />
-      <span class="game-pill" title={`游戏描述：${d.gameDesc}`}>
-        {d.gameDesc || 'Left 4 Dead 2'}
-      </span>
-      <button
-        class="star"
-        class:on={starred}
-        type="button"
-        title={starred ? '已收藏' : '加入收藏'}
-        aria-label={`收藏 ${d.name}`}
-        onclick={(e) => { e.stopPropagation(); void toggleDiscoveredStar(d); }}
-      >
-        <Star size={13} fill={starred ? 'currentColor' : 'none'} />
-      </button>
-      <div class="map" title={d.map || d.addr}>
-        {#if camp}
-          <span class="camp">{camp.name}</span>
-          <span class="map-code mono">{d.map}</span>
-        {:else if d.map}
-          <span class="code mono">{d.map}</span>
-        {:else}
-          <span class="seen mono">{d.connectAddr}</span>
-        {/if}
-      </div>
-    </div>
-
-    <div class="body">
-      <div class="name" title={`${d.name}\nconnect ${d.connectAddr}`}>{d.name}</div>
-      <div class="tag-strip">
-        {#if d.password}<span class="tchip warn"><Lock size={10} />密码</span>{/if}
-        {#if d.vac}<span class="tchip vac"><ShieldCheck size={10} />VAC</span>{/if}
-        {#if d.mode !== '未知'}<span class="tchip mode">{d.mode}</span>{/if}
-        {#each visibleTags as t (t)}
-          <span class="tchip mono">{t}</span>
-        {/each}
-      </div>
-
-      <div class="stat">
-        {#if live}
-          <span class="n" class:zero={!d.players}>{d.players}</span><span class="cap">/{d.maxPlayers || '—'}</span>
-          {#if browserTab === 'history' && d.lastPlayed}
-            <span class="state">{formatLastPlayed(d.lastPlayed)}</span>
-          {:else}
-            <span class="state" class:live-slot={d.players > 0 && !isFull}>
-              {isFull ? '已满员' : !d.players ? '空闲待入' : `余 ${d.maxPlayers - d.players} 位`}
-            </span>
-          {/if}
-        {:else}
-          <span class="n zero">—</span>
-          <span class="state">{d.lastPlayed ? formatLastPlayed(d.lastPlayed) : '未响应'}</span>
-        {/if}
-      </div>
-
-      {#if live && d.maxPlayers > 0 && d.maxPlayers <= SEATS}
-        <div class="seats" aria-hidden="true">{#each Array(d.maxPlayers) as _, i (i)}<i class:on={i < d.players}></i>{/each}</div>
-      {:else}
-        <div class="meter" aria-hidden="true"><i style:width={live && d.maxPlayers ? `${Math.min(100, (d.players / d.maxPlayers) * 100)}%` : '0%'}></i></div>
-      {/if}
-
-      <div class="foot">
-        <span class="ping-badge mono" class:emerald={sig === 3} class:amber={sig === 2} class:coral={sig === 1} title={live && d.ping !== null ? `实测 UDP 延迟 ${d.ping} ms` : '无响应'}>
-          <i class="ping-dot"></i>
-          {live && d.ping !== null ? `${d.ping} ms` : '离线'}
-        </span>
-        <span class="go">
-          <button
-            class="icon-btn"
-            type="button"
-            title={`复制 connect ${d.connectAddr}`}
-            onclick={(e) => { e.stopPropagation(); void app.copyText(`connect ${d.connectAddr}`, '已复制连接命令'); }}
-          >
-            <Copy size={13} />
-          </button>
-          <button
-            class="btn sm connect"
-            type="button"
-            title={copyMode ? `复制 connect ${d.connectAddr}` : '启动并直连进入服务器'}
-            onclick={(e) => { e.stopPropagation(); connectDiscovered(d); }}
-          >
-            {#if copyMode}<Copy size={11} />复制命令{:else}<Play size={11} fill="currentColor" />连接{/if}
-          </button>
-        </span>
-      </div>
-    </div>
-  </div>
-{/snippet}
-
-{#snippet savedCard(s: Server, gid: string, last: boolean)}
-  {@const place = app.serverPlace.get(s.id)}
-  {@const picked = selected.includes(s.id)}
-  {@const ins = insertAt(s, gid, last)}
-  {@const live = hasData(s)}
-  {@const isFull = full(s)}
-  {@const camp = live ? campaignOf(s.map) : null}
-  {@const n = s.players ?? 0}
-  {@const cap = s.maxPlayers ?? 0}
-  {@const failed = !live && s.status !== 'querying' && s.status !== 'unqueried'}
-  {@const roster = live ? s.playerList : null}
-  {@const block = connectBlock(s)}
-  {@const sig = bars(s.ping, live)}
-  <div class="card" class:off={!live} class:full={live && isFull} class:warm={live && !isFull && cap > 0 && n / cap >= 0.75} class:picked class:moving={drag?.ids.includes(s.id)} class:ins-before={ins === 'before'} class:ins-after={ins === 'after'}
-       data-card={s.id} data-group={gid} role="button" tabindex="0" aria-label={`${pad(place?.index)} ${s.name}`} aria-pressed={selecting ? picked : undefined}
-       onpointerdown={(e) => onPress(e, s.id)} onclick={(e) => onCardClick(e, s.id)} ondblclick={(e) => { if (!fromCardControl(e)) connect(s); }}
-       onkeydown={(e) => onCardKey(e, s)} oncontextmenu={(e) => menuAt(e, serverItems(targets(s.id)))}>
-    <div class="banner">
-      <img src={artOf(s)} alt="" draggable="false" decoding="async" />
-      <button class="idx mono" class:show={selecting} class:on={picked} type="button" title={picked ? '取消选择' : '选择'}
-              data-sfx="none" onclick={(e) => { e.stopPropagation(); pick(s.id, e.shiftKey); }}>
-        <span class="num">{pad(place?.index)}</span><span class="box">{#if picked}<Check size={11} strokeWidth={3} />{/if}</span>
-      </button>
-      <button class="star" class:on={s.favorite} type="button" title={s.favorite ? '取消收藏（F）' : '收藏（F）'}
-              onclick={(e) => { e.stopPropagation(); void app.toggleFavorite(s.id); }}><Star size={13} fill={s.favorite ? 'currentColor' : 'none'} /></button>
-      <div class="map" title={s.map || undefined}>
-        {#if camp}
-          <span class="camp">{camp.name}</span>
-          <span class="chs" title={`第 ${camp.chapter} / ${camp.chapters} 章`}>{#each Array(camp.chapters) as _, i (i)}<i class:on={i < camp.chapter} class:cur={i === camp.chapter - 1}></i>{/each}</span>
-        {:else if live}<span class="code mono">{s.map || '未知地图'}</span>
-        {:else if s.lastSeen}<span class="seen">上次在线 {ago(s.lastSeen)}</span>{/if}
-      </div>
-    </div>
-    <div class="body">
-      {#if edit?.kind === 'server' && edit.id === s.id}
-        <input class="rename" bind:value={editValue} maxlength={80} placeholder="留空恢复服务器名称" onkeydown={onEditKey} onblur={commit} use:focus />
-      {:else}
-        <div class="name" title={tip(s)}>{s.name}</div>
-      {/if}
-      <div class="meta">{#if s.password}<Lock size={11} />{/if}{meta(s)}</div>
-      <div class="stat">
-        {#if live}
-          <span class="n" class:zero={!n}>{n}</span><span class="cap">/{cap || '—'}</span>
-          <span class="state">{isFull ? '已满' : !n ? '空闲' : cap ? `余 ${cap - n} 位` : '在线'}</span>
-        {:else}
-          <span class="n zero">—</span>
-          <span class="state" class:err={failed}>{#if s.status === 'querying'}<i class="pulse"></i>探测中…{:else}{statuses[s.status]}{/if}</span>
-        {/if}
-      </div>
-      {#if live && cap > 0 && cap <= SEATS}
-        <div class="seats" aria-hidden="true">{#each Array(cap) as _, i (i)}<i class:on={i < n}></i>{/each}</div>
-      {:else}
-        <div class="meter" aria-hidden="true"><i style:width={live && cap ? `${Math.min(100, (n / cap) * 100)}%` : '0%'}></i></div>
-      {/if}
-      {#if roster?.length}
-        <details class="roster">
-          <summary title="查看在线名单">
-            <Users size={13} />
-            <span class="roster-names">{roster.slice(0, 2).map(p => p.name || '正在连接…').join(' · ')}</span>
-            {#if roster.length > 2}<span class="roster-extra mono">+{roster.length - 2}</span>{/if}
-            <span class="roster-arrow"><ChevronDown size={12} /></span>
-          </summary>
-          <ul class="players" aria-label="在线名单">
-            {#each roster as p, i (i)}<li><span class="pn" title={p.name}>{p.name || '正在连接…'}</span><span class="pt mono">{dur(p.seconds)}</span></li>{/each}
-          </ul>
-        </details>
-      {:else if failed && s.error}
-        <p class="why" title={s.error}>{s.error}</p>
-      {/if}
-      <div class="foot">
-        <span class="ping-badge mono" class:emerald={sig === 3} class:amber={sig === 2} class:coral={sig === 1}>
-          <i class="ping-dot"></i>{live && s.ping !== null ? `${s.ping} ms` : '—'}
-        </span>
-        <span class="go">
-          {#if copyOnly(s)}
-            <button class="btn sm tonal" type="button" onclick={(e) => { e.stopPropagation(); void app.copyServer(s); }}><Copy size={12} />复制命令</button>
-          {:else}
-            <button class="btn sm connect" type="button" disabled={!!block} title={block || '启动并连接'} onclick={(e) => { e.stopPropagation(); connect(s); }}><Play size={11} fill="currentColor" />连接</button>
-          {/if}
-          <button class="icon-btn" type="button" title="更多" onclick={(e) => { e.stopPropagation(); menuBelow(e.currentTarget, serverItems(targets(s.id))); }}><Ellipsis size={14} /></button>
-        </span>
-      </div>
-    </div>
-  </div>
-{/snippet}
-
-<section class="servers-hub" aria-label="求生之路 2 服务器浏览器">
-  <!-- 顶部游戏内同步六大分类导航岛 -->
+<section class="servers-hub" aria-label="求生之路 2 原生同源服务器浏览器">
+  <!-- 顶部六大来源导航条 -->
   <div class="top-island">
     <i class="beam-top" aria-hidden="true"></i>
-    <div class="cat-bar" role="tablist" aria-label="服务器目录来源">
+    <div class="cat-bar" role="tablist" aria-label="服务器目录分类">
       <button role="tab" aria-selected={browserTab === 'internet'} class="cat-tab" class:on={browserTab === 'internet'} data-sfx="tab" onclick={() => (browserTab = 'internet')}>
         <Globe size={14} /><span>互联网</span>
         {#if discovery}<i class="cnt mono">{discovery.internet.length}</i>{/if}
@@ -976,7 +796,7 @@
       </button>
       <button role="tab" aria-selected={browserTab === 'friends'} class="cat-tab" class:on={browserTab === 'friends'} data-sfx="tab" onclick={() => { browserTab = 'friends'; void refreshFriends(); }}>
         <Users size={14} /><span>好友在玩</span>
-        {#if friendRows.filter(r => r.addr).length}<i class="cnt live mono">{friendRows.filter(r => r.addr).length}</i>{/if}
+        {#if friendRows.filter((r) => r.addr).length}<i class="cnt live mono">{friendRows.filter((r) => r.addr).length}</i>{/if}
       </button>
       <span class="cat-sep" aria-hidden="true"></span>
       <button role="tab" aria-selected={browserTab === 'collections'} class="cat-tab" class:on={browserTab === 'collections'} data-sfx="tab" onclick={() => (browserTab = 'collections')}>
@@ -989,40 +809,70 @@
       <span class="emerald-status" class:scanning={discovering || app.serversRefreshing}>
         <i class="breath"></i>
         {#if discovering || app.serversRefreshing}
-          实时探测中…
-        {:else if browserTab === 'collections'}
-          {totals.online} 台在线 · {totals.players} 人
+          正在同步服务器目录…
         {:else}
-          {discoveredOnlineCount} 台在线 · {discoveredPlayerSum} 名玩家
+          {onlineTotal} 台在线 · {activePlayersTotal} 名玩家
         {/if}
       </span>
       <LaunchMode />
-      {#if browserTab !== 'collections'}
-        <button class="btn primary sm-h" onclick={quickJoinDiscovered} disabled={!filteredDiscovered.length}>
-          <Zap size={13} />快速加入
-        </button>
-      {/if}
+      <button class="btn primary sm-h" onclick={quickJoinCurrent} disabled={!unifiedSortedRows.length}>
+        <Zap size={13} />快速加入
+      </button>
       <button class="btn sm-h" onclick={handleRefreshCurrent} disabled={discovering || app.serversRefreshing}>
         <RefreshCw size={13} class={discovering || app.serversRefreshing ? 'spin' : ''} />
         {discovering || app.serversRefreshing ? '刷新中' : '刷新'}
       </button>
-      <button class="btn tonal sm-h" class:on={addOpen} onclick={() => { browserTab = 'collections'; void toggleAdd(); }}>
-        <Plus size={13} />添加 IP
+      <button class="btn tonal sm-h" class:on={addOpen} onclick={toggleAddBar}>
+        {#if addOpen}<ChevronUp size={13} />收起{:else}<Plus size={13} />添加 IP{/if}
       </button>
     </div>
   </div>
 
-  <!-- 搜索与游戏内标签对齐过滤栏 -->
+  {#if addOpen}
+    <form class="add-bar" onsubmit={(e) => { e.preventDefault(); void submitAddIp(); }}>
+      <input
+        bind:this={addressInput}
+        bind:value={address}
+        class="add-input mono"
+        placeholder="输入 IP:端口、端口段（如 1.2.3.4:27015-27020）或 connect 命令收藏至我的合集…"
+      />
+      {#if app.serverLayout.groups.length}
+        <span class="pick">
+          <select aria-label="目标合集" bind:value={targetGroup}>
+            <option value={LOOSE}>未分组</option>
+            {#each app.serverLayout.groups as g (g.id)}<option value={g.id}>{g.name}</option>{/each}
+          </select>
+          <ChevronDown size={13} />
+        </span>
+      {/if}
+      <button class="btn primary sm-h" type="submit" disabled={adding || !address.trim()}>
+        <Plus size={13} />{adding ? '添加中…' : '保存服务器'}
+      </button>
+      {#if formError}<span class="err-inline">{formError}</span>{/if}
+    </form>
+  {/if}
+
+  <!-- 双重检索栏：自由名称搜索（突破游戏内限制） + 原生 openserverbrowser 标签过滤 + 快捷人数正倒序 -->
   <div class="filter-island">
     <div class="filter-row-1">
-      <label class="search-wide">
+      <label class="search-wide" title="突破游戏原生浏览器仅限标签的限制：可直接输入任意服务器名称关键字、地图中文名或 IP 搜索">
         <Search size={14} />
         <input
-          aria-label="搜索服务器"
-          placeholder="搜索服务器名、游戏列（如电信服 / L4D3 / 药役）、地图代码或中文战役名、标签（Anne / 100tick）或 IP…"
+          aria-label="搜索服务器名称、地图或地址"
+          placeholder="搜任意字直达服名（如 广州入口 / 黑喵 / 天域 / Anne / PureCoop / 10特）、中文地图或 IP…"
           bind:value={q}
         />
-        {#if q}<button class="clear" aria-label="清空搜索" onclick={() => (q = '')}><X size={13} /></button>{/if}
+        {#if q}<button class="clear" type="button" aria-label="清空名称搜索" onclick={() => (q = '')}><X size={13} /></button>{/if}
+      </label>
+
+      <label class="tag-input-box" title="对应求生之路 2 openserverbrowser 原生标签过滤（支持逗号分隔多标签）">
+        <Tag size={13} />
+        <input
+          aria-label="按原生标签过滤"
+          placeholder="原生标签过滤 (如 coop,gravity)"
+          bind:value={tagFilter}
+        />
+        {#if tagFilter}<button class="clear" type="button" aria-label="清空标签" onclick={() => (tagFilter = '')}><X size={12} /></button>{/if}
       </label>
 
       <span class="pick">
@@ -1033,333 +883,528 @@
       </span>
 
       <button class="chip" class:on={hideEmpty} aria-pressed={hideEmpty} onclick={() => (hideEmpty = !hideEmpty)}>有人在玩</button>
-      <button class="chip" class:on={hideFull} aria-pressed={hideFull} onclick={() => (hideFull = !hideFull)}>有空位</button>
+      <button class="chip" class:on={hideFull} aria-pressed={hideFull} onclick={() => (hideFull = !hideFull)}>未满员</button>
       <button class="chip" class:on={noPassword} aria-pressed={noPassword} onclick={() => (noPassword = !noPassword)}>无密码</button>
       <button class="chip" class:on={lowPing} aria-pressed={lowPing} onclick={() => (lowPing = !lowPing)}>≤80ms</button>
 
       <span class="grow"></span>
 
-      <span class="pick">
-        <select aria-label="排序" bind:value={sort}>
-          {#each sorts.filter((s) => browserTab === 'collections' || s.id !== 'custom') as o (o.id)}
-            <option value={o.id}>{o.label}</option>
-          {/each}
-        </select>
-        <ChevronDown size={13} />
-      </span>
+      <!-- 一键在线人数 / 延迟 正序与倒序切换按钮 -->
+      <button
+        type="button"
+        class="sort-pill"
+        class:on={sortField === 'players'}
+        title="点击切换在线人数从多到少（倒序）或从少到多（正序）"
+        onclick={() => toggleSort('players')}
+      >
+        <Users size={12} />
+        <span>在线人数</span>
+        {#if sortField === 'players'}
+          {#if sortDir === 'desc'}<ArrowDown size={12} />{:else}<ArrowUp size={12} />{/if}
+        {:else}
+          <ArrowUpDown size={11} />
+        {/if}
+      </button>
 
-      {#if browserTab !== 'collections'}
-        <div class="view-switch" role="radiogroup" aria-label="展示形式">
-          <button class:on={displayStyle === 'grid'} title="流光卡片视图" onclick={() => (displayStyle = 'grid')}><LayoutGrid size={14} /></button>
-          <button class:on={displayStyle === 'table'} title="高密度列表视图（对齐游戏内列信息）" onclick={() => (displayStyle = 'table')}><List size={14} /></button>
-        </div>
-      {/if}
+      <button
+        type="button"
+        class="sort-pill"
+        class:on={sortField === 'ping'}
+        title="点击切换延迟从低到高（正序）或从高到低（倒序）"
+        onclick={() => toggleSort('ping')}
+      >
+        <span>延迟</span>
+        {#if sortField === 'ping'}
+          {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+        {:else}
+          <ArrowUpDown size={11} />
+        {/if}
+      </button>
 
-      <span class="auto" title="页面打开时每 30 秒自动刷新">
+      <span class="auto" title="每 30 秒自动刷新列表">
         <Toggle on={autoRefresh} onchange={() => (autoRefresh = !autoRefresh)} label="每 30 秒自动刷新" />30s
       </span>
     </div>
 
-    {#if browserTab !== 'collections'}
-      <div class="tag-pills" role="radiogroup" aria-label="快捷标签筛选">
-        <span class="tag-lbl"><Tag size={12} />快捷标签：</span>
-        {#each QUICK_TAGS as qt (qt.id)}
-          <button class="tpill" class:on={quickTag === qt.id} onclick={() => (quickTag = qt.id)}>{qt.label}</button>
-        {/each}
-        {#if q || mode !== '全部' || hideEmpty || hideFull || noPassword || lowPing || quickTag !== 'all'}
-          <button class="reset-link" onclick={() => { q = ''; mode = '全部'; hideEmpty = false; hideFull = false; noPassword = false; lowPing = false; quickTag = 'all'; }}>
-            重置筛选
-          </button>
-        {/if}
-        <span class="match-count mono">匹配 {filteredDiscovered.length} / {activeDiscoveredPool.length} 台</span>
-      </div>
-    {/if}
+    <div class="tag-pills">
+      {#each NATIVE_TAG_CHIPS as tc (tc.tag || 'all')}
+        {@const active = tc.tag === '' ? !tagFilter.trim() : tagFilter.trim().toLowerCase() === tc.tag.toLowerCase()}
+        <button type="button" class="tpill" class:on={active} onclick={() => toggleTagChip(tc.tag)}>{tc.label}</button>
+      {/each}
+
+      {#if q || tagFilter || mode !== '全部' || hideEmpty || hideFull || noPassword || lowPing}
+        <button type="button" class="reset-link" onclick={resetAllFilters}>重置全部筛选</button>
+      {/if}
+      <span class="match-count mono">
+        显示 {visibleRows.length} / 匹配 {unifiedSortedRows.length} 台（总池 {rawTabPool.length}）
+      </span>
+    </div>
   </div>
 
-  {#if browserTab !== 'collections'}
-    <!-- 游戏内同步视图：互联网 / 自定义 / 我喜爱的 / 历史记录 / 好友在玩 -->
-    <div class="discover-stage" bind:this={listEl}>
-      {#if discoverErr}
-        <div class="zone-empty pad">{discoverErr}</div>
-      {:else if discovering && !discovery}
-        <div class="first">
-          <span class="first-ic"><ServerIcon size={26} strokeWidth={1.75} /></span>
-          <h3>正在同步本机 Steam 服务器目录并测速…</h3>
-          <p class="sub-hint">直连探测游戏内真实 A2S 服务器名称、游戏类型、地图、延迟与标签</p>
-        </div>
-      {:else if !filteredDiscovered.length}
-        <div class="first">
-          <span class="first-ic"><ServerIcon size={26} strokeWidth={1.75} /></span>
-          <h3>{activeDiscoveredPool.length ? '没有符合当前搜索或标签的服务器' : browserTab === 'friends' ? '当前没有 Steam 好友在可直连的服务器中' : '暂未探测到在线服务器'}</h3>
-          {#if activeDiscoveredPool.length}
-            <button class="btn tonal" onclick={() => { q = ''; mode = '全部'; hideEmpty = false; hideFull = false; noPassword = false; lowPing = false; quickTag = 'all'; }}>清除筛选条件</button>
-          {/if}
-        </div>
-      {:else if displayStyle === 'grid'}
-        <div class="grid">
-          {#each filteredDiscovered as d (d.connectAddr + '|' + d.addr)}
-            {@render discoveredCard(d)}
-          {/each}
-        </div>
-      {:else}
-        <div class="modern-table-wrap">
-          <table class="modern-table">
-            <thead>
-              <tr>
-                <th class="col-fav"></th>
-                <th class="col-name">服务器名称</th>
-                <th class="col-game">游戏类型</th>
-                <th class="col-players">玩家</th>
-                <th class="col-map">当前地图</th>
-                <th class="col-tags">服务器标签</th>
-                <th class="col-ping">延迟</th>
-                <th class="col-act">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each filteredDiscovered as d (d.connectAddr + '|' + d.addr)}
-                {@const live = d.responded}
-                {@const sig = bars(d.ping, live)}
-                {@const starred = isStarred(d)}
-                {@const camp = d.map ? campaignOf(d.map) : null}
-                {@const copyMode = app.launchState === 'running' || (d.vac && app.insecureLaunch) || !live}
-                <tr class:off={!live} ondblclick={() => connectDiscovered(d)}>
-                  <td class="col-fav">
-                    <button class="tbl-star" class:on={starred} onclick={() => void toggleDiscoveredStar(d)} title="收藏">
-                      <Star size={13} fill={starred ? 'currentColor' : 'none'} />
-                    </button>
-                  </td>
-                  <td class="col-name">
-                    <div class="t-name">
-                      {#if d.password}<Lock size={11} />{/if}
-                      {#if d.vac}<span class="mini-vac" title="VAC 安全保护">VAC</span>{/if}
-                      <span title={d.name}>{d.name}</span>
-                    </div>
-                  </td>
-                  <td class="col-game"><span class="t-game" title={d.gameDesc}>{d.gameDesc}</span></td>
-                  <td class="col-players mono">
-                    {#if live}
-                      <span class="p-num" class:active={d.players > 0}>{d.players}/{d.maxPlayers}</span>
-                    {:else}—{/if}
-                  </td>
-                  <td class="col-map">
-                    {#if camp}
-                      <span class="t-camp">{camp.name}</span>
-                      <small class="mono">{d.map}</small>
-                    {:else}
-                      <span class="mono">{d.map || d.connectAddr}</span>
-                    {/if}
-                  </td>
-                  <td class="col-tags">
-                    <div class="t-tags">
-                      {#each d.tags.filter((t) => t !== 'empty').slice(0, 4) as t (t)}
-                        <span class="tchip mono">{t}</span>
-                      {/each}
-                    </div>
-                  </td>
-                  <td class="col-ping">
-                    <span class="ping-badge mono" class:emerald={sig === 3} class:amber={sig === 2} class:coral={sig === 1}>
-                      <i class="ping-dot"></i>{live && d.ping !== null ? `${d.ping} ms` : '离线'}
-                    </span>
-                  </td>
-                  <td class="col-act">
-                    <button class="icon-btn" title={`复制 connect ${d.connectAddr}`} onclick={() => void app.copyText(`connect ${d.connectAddr}`, '已复制连接命令')}>
-                      <Copy size={12} />
-                    </button>
-                    <button class="btn sm connect" onclick={() => connectDiscovered(d)}>
-                      {#if copyMode}复制{:else}连接{/if}
-                    </button>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      {/if}
-    </div>
-  {:else}
-    <!-- 我的合集与手动分组管理模式 -->
-    <div class="collections-body">
+  <!-- 主体区：左侧（仅在「我的合集」显示分组侧栏） + 纯无图高帧率列表 + 右侧实时玩家详情悬浮抽屉 -->
+  <div class="stage-wrap">
+    {#if browserTab === 'collections'}
       <aside class="side">
         <div class="group">
-          <div class="gh"><span class="section-label">已保存列表</span></div>
-          <div class="item" class:on={view === ALL} role="button" tabindex="0" onclick={() => go(ALL)} onkeydown={(e) => e.key === 'Enter' && go(ALL)}>
+          <div class="gh"><span class="section-label">我的列表</span></div>
+          <button type="button" class="item" class:on={view === ALL} onclick={() => (view = ALL)}>
             <span class="lic"><Layers size={13} /></span><span class="nm">全部已存</span><span class="mono n">{app.servers.length}</span>
-          </div>
-          <div class="item" class:on={view === FAV} class:target={!!drag && canDropFav()} class:drop={drag?.over?.kind === 'fav'} data-drop={FAV}
-               role="button" tabindex="0" onclick={() => go(FAV)} onkeydown={(e) => e.key === 'Enter' && go(FAV)}>
-            <span class="lic"><Star size={13} /></span><span class="nm">星标收藏</span><span class="mono n">{favCount}</span>
-          </div>
+          </button>
+          <button type="button" class="item" class:on={view === FAV} onclick={() => (view = FAV)}>
+            <span class="lic"><Star size={13} /></span><span class="nm">星标收藏</span><span class="mono n">{app.servers.filter((s) => s.favorite).length}</span>
+          </button>
         </div>
 
         <div class="group">
           <div class="gh">
             <span class="section-label">自建合集</span>
-            <button class="icon-btn" title="新建合集" aria-label="新建合集" onclick={() => startEdit({ kind: 'new-group' }, app.freshServerGroupName())}><Plus size={14} /></button>
+            <button class="icon-btn" title="新建合集" onclick={() => startEdit({ kind: 'new-group' }, app.freshServerGroupName())}><Plus size={14} /></button>
           </div>
-          {#each app.serverSections as sec (sec.id)}
-            {#if !sec.loose}
-              {#if edit?.kind === 'group' && edit.id === sec.id}
-                <input class="inline" bind:value={editValue} maxlength={40} onkeydown={onEditKey} onblur={commit} use:focus />
-              {:else}
-                {@const st = stat(sec.servers)}
-                <div class="item" class:on={view === sec.id} class:target={!!drag && canDropGroup(sec.id)} class:drop={drag?.over?.kind === 'group' && drag.over.gid === sec.id}
-                     data-drop={'g:' + sec.id} role="button" tabindex="0" title={`${st.online} 在线 / ${st.total} 台 · ${st.players} 名玩家`}
-                     onclick={() => go(sec.id)} onkeydown={(e) => e.key === 'Enter' && go(sec.id)} oncontextmenu={(e) => menuAt(e, groupItems(sec.id, 'side'))}>
-                  <span class="lic group-icon"><Folder size={14} /></span>
-                  <span class="nm">{sec.name}</span>
-                  <span class="mono n">{#if st.online}<i class="live"></i>{/if}{sec.servers.length}</span>
-                  <button class="icon-btn group-menu" type="button" title="合集操作" onclick={(e) => { e.stopPropagation(); menuBelow(e.currentTarget, groupItems(sec.id, 'side')); }}><Ellipsis size={15} /></button>
-                </div>
-              {/if}
+          {#each app.serverSections.filter((s) => !s.loose) as sec (sec.id)}
+            {#if edit?.kind === 'group' && edit.id === sec.id}
+              <input class="inline" bind:value={editValue} maxlength={40} onkeydown={onEditKey} onblur={commitEdit} use:focusInput />
+            {:else}
+              <div class="item" class:on={view === sec.id} role="button" tabindex="0" onclick={() => (view = sec.id)} onkeydown={(e) => e.key === 'Enter' && (view = sec.id)} oncontextmenu={(e) => menuAt(e, groupMenuItems(sec.id))}>
+                <span class="lic group-icon"><Folder size={13} /></span>
+                <span class="nm">{sec.name}</span>
+                <span class="mono n">{sec.servers.length}</span>
+                <button class="icon-btn group-menu" type="button" onclick={(e) => { e.stopPropagation(); menuBelow(e.currentTarget, groupMenuItems(sec.id)); }}><Ellipsis size={14} /></button>
+              </div>
             {/if}
           {/each}
           {#if edit?.kind === 'new-group'}
-            <input class="inline" bind:value={editValue} maxlength={40} onkeydown={onEditKey} onblur={commit} use:focus />
+            <input class="inline" bind:value={editValue} maxlength={40} onkeydown={onEditKey} onblur={commitEdit} use:focusInput />
           {/if}
-          <div class="item loose" class:on={view === LOOSE} class:target={!!drag && canDropGroup(LOOSE)} class:drop={drag?.over?.kind === 'group' && drag.over.gid === LOOSE}
-               data-drop={'g:' + LOOSE} role="button" tabindex="0" onclick={() => go(LOOSE)} onkeydown={(e) => e.key === 'Enter' && go(LOOSE)}
-               oncontextmenu={(e) => menuAt(e, groupItems(LOOSE, 'side'))}>
-            <span class="lic"><Inbox size={13} /></span><span class="nm">未分组</span><span class="mono n">{looseCount}</span>
-          </div>
+          <button type="button" class="item loose" class:on={view === LOOSE} onclick={() => (view = LOOSE)}>
+            <span class="lic"><Inbox size={13} /></span><span class="nm">未分组</span><span class="mono n">{app.serverSection(LOOSE)?.servers.length ?? 0}</span>
+          </button>
         </div>
       </aside>
+    {/if}
 
-      <div class="main">
-        <div class="coll-head">
-          <div class="name-line">
-            {#if edit?.kind === 'title' && custom}
-              <input class="title-edit" bind:value={editValue} maxlength={40} onkeydown={onEditKey} onblur={commit} use:focus />
-            {:else}
-              <h3 class="coll-title" ondblclick={() => custom && startEdit({ kind: 'title', id: custom.id }, custom.name)}>{title}</h3>
-            {/if}
-            {#if group}
-              <button class="icon-btn" title="合集操作" onclick={(e) => menuBelow(e.currentTarget, groupItems(group.id, 'main'))}><Ellipsis size={15} /></button>
-            {/if}
-          </div>
-          <div class="coll-tools">
-            {#if app.serverLayoutConflict}
-              <button class="btn sm-h" onclick={() => app.retryServerLayoutDraft()}>重试分类草稿</button>
-              <button class="btn ghost sm-h" onclick={() => app.useSavedServerLayout()}>采用已保存分类</button>
-            {/if}
-            {#if group}
-              <button class="btn primary sm-h" disabled={!app.bestServer(group.servers)} onclick={() => quickJoin(group.servers)}><Zap size={13} />快速加入本组</button>
-            {/if}
-          </div>
+    <div class="table-container" bind:this={tableScroller} onscroll={onTableScroll}>
+      {#if discoverErr && browserTab !== 'collections'}
+        <div class="empty-state">
+          <p>{discoverErr}</p>
+          <button class="btn tonal" onclick={() => refreshDiscovery(true)}>重新连接</button>
         </div>
-
-        <form class="add" id="server-add" hidden={!showAdd} onsubmit={(e) => { e.preventDefault(); void add(); }}>
-          <div class="add-line">
-            {#if multiline}
-              <textarea class="address mono" aria-label="服务器地址（每行一个）" rows="3" bind:this={addressField} bind:value={address} maxlength={8000}
-                        placeholder={'每行一个地址，支持 connect 命令和端口范围\nconnect 1.2.3.4:27015\nexample.com:27015-27022'}></textarea>
+      {:else if discovering && !discovery && browserTab !== 'collections'}
+        <div class="empty-state">
+          <span class="orb"><ServerIcon size={24} /></span>
+          <h3>正在同步求生之路 2 原生服务器目录…</h3>
+          <p>并发拉取千台服务器与实测延迟，零图片渲染不卡顿</p>
+        </div>
+      {:else if !unifiedSortedRows.length}
+        <div class="empty-state">
+          <span class="orb"><ServerIcon size={24} /></span>
+          <h3>
+            {#if rawTabPool.length}
+              没有匹配当前搜索词或标签的服务器
+            {:else if browserTab === 'collections'}
+              {customGroup ? `合集「${customGroup.name}」还没有服务器` : '我的合集还没有保存服务器'}
+            {:else if browserTab === 'friends'}
+              当前没有 Steam 好友在可直连的求生之路 2 服务器中
             {:else}
-              <input class="address mono" aria-label="服务器地址" placeholder="粘贴 IP:端口 或 connect 命令，例如 118.25.143.148:38533" bind:this={addressField} bind:value={address} maxlength={300} onpaste={onPaste} />
+              暂未读取到服务器列表
             {/if}
-            {#if !group && app.serverLayout.groups.length}
-              <span class="pick target">
-                <select aria-label="添加到合集" bind:value={target}>
-                  <option value={LOOSE}>放入：未分组</option>
-                  {#each app.serverLayout.groups as g (g.id)}<option value={g.id}>放入：{g.name}</option>{/each}
-                </select>
-                <ChevronDown size={13} />
-              </span>
-            {/if}
-            <button class="btn tonal" type="submit" disabled={!!adding || !address.trim()}>
-              <Plus size={14} /><span>{adding ? `添加中 ${adding.done}/${adding.total}` : batch ? `添加 ${parsed.list.length} 台` : '添加'}</span>
-            </button>
-            <button class="options" type="button" onclick={() => (advanced = !advanced)} aria-expanded={advanced}>更多选项</button>
-          </div>
-          {#if advanced}
-            <div class="advanced">
-              <label>备注<input placeholder="可选，替代服务器名称" maxlength={80} bind:value={label} disabled={batch} /></label>
-              <label>连接端口<input class="port mono" placeholder="自动" inputmode="numeric" maxlength={5} bind:value={gamePort} disabled={batch} /></label>
-              {#if !multiline}<button type="button" class="link" onclick={() => (multiline = true)}>多行批量粘贴</button>{/if}
-            </div>
+          </h3>
+          {#if rawTabPool.length}
+            <button class="btn tonal" onclick={resetAllFilters}>清除筛选条件</button>
           {/if}
-          {#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
-        </form>
+        </div>
+      {:else}
+        <table class="srv-table">
+          <thead>
+            <tr>
+              <th class="c-fav" aria-label="收藏"></th>
+              <th class="c-name">
+                <button type="button" class="th-sort" class:active={sortField === 'name'} onclick={() => toggleSort('name')}>
+                  <span>服务器名称</span>
+                  {#if sortField === 'name'}
+                    {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                  {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                </button>
+              </th>
+              <th class="c-game">
+                <button type="button" class="th-sort" class:active={sortField === 'game'} onclick={() => toggleSort('game')}>
+                  <span>游戏</span>
+                  {#if sortField === 'game'}
+                    {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                  {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                </button>
+              </th>
+              <th class="c-players">
+                <button type="button" class="th-sort" class:active={sortField === 'players'} onclick={() => toggleSort('players')}>
+                  <span>玩家</span>
+                  {#if sortField === 'players'}
+                    {#if sortDir === 'desc'}<ArrowDown size={12} />{:else}<ArrowUp size={12} />{/if}
+                  {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                </button>
+              </th>
+              <th class="c-map">
+                <button type="button" class="th-sort" class:active={sortField === 'map'} onclick={() => toggleSort('map')}>
+                  <span>地图</span>
+                  {#if sortField === 'map'}
+                    {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                  {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                </button>
+              </th>
+              <th class="c-tags">标签 (点击标签可过滤)</th>
+              {#if browserTab === 'history'}
+                <th class="c-recent">
+                  <button type="button" class="th-sort" class:active={sortField === 'recent'} onclick={() => toggleSort('recent')}>
+                    <span>上次游玩</span>
+                    {#if sortField === 'recent'}
+                      {#if sortDir === 'desc'}<ArrowDown size={12} />{:else}<ArrowUp size={12} />{/if}
+                    {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                  </button>
+                </th>
+              {/if}
+              <th class="c-ping">
+                <button type="button" class="th-sort" class:active={sortField === 'ping'} onclick={() => toggleSort('ping')}>
+                  <span>延迟</span>
+                  {#if sortField === 'ping'}
+                    {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
+                  {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
+                </button>
+              </th>
+              <th class="c-ops">操作</th>
+            </tr>
+          </thead>
 
-        <div class="list" bind:this={listEl} aria-busy={app.serversRefreshing} role="presentation" onclick={(e) => { if (!(e.target as Element).closest('.card') && !e.ctrlKey && !e.shiftKey) selected = []; }}>
-          {#if !app.servers.length}
-            <div class="first">
-              <span class="first-ic"><ServerIcon size={26} strokeWidth={1.75} /></span>
-              <h3>还没有自建合集服务器</h3>
-              <p class="sub-hint">在「互联网 / 自定义 / 历史记录」页点击星标即可一键收藏到这里，或在上方手动粘贴 IP 添加。</p>
-            </div>
-          {:else}
-            {#each sections as sec (sec.id)}
-              {@const st = stat(sec.servers)}
-              {@const folded = multi && collapsed.has(sec.id)}
-              <div class="sec">
-                {#if multi}
-                  <div class="sec-head" class:drop={drag?.over?.kind === 'group' && drag.over.gid === sec.id} data-drop={'g:' + sec.id}
-                       role="presentation" oncontextmenu={(e) => menuAt(e, groupItems(sec.id, 'main'))}>
-                    <button class="fold" type="button" aria-expanded={!folded} onclick={() => (folded ? collapsed.delete(sec.id) : collapsed.add(sec.id))}>
-                      <span class:closed={folded}><ChevronDown size={14} /></span>
-                    </button>
-                    <button class="sec-name" type="button" onclick={() => go(sec.id)}>{sec.name}</button>
-                    <span class="sec-stat"><i class="live" class:offline={!st.online}></i>{st.online}/{st.total} 在线 · {st.players} 人</span>
-                    <span class="grow"></span>
-                    <span class="sec-ops">
-                      <button class="icon-btn" title="快速加入" disabled={!app.bestServer(sec.servers)} onclick={() => quickJoin(sec.servers)}><Zap size={13} /></button>
-                      <button class="icon-btn" title="刷新本组" disabled={!sec.servers.length} onclick={() => app.refreshServers(sec.servers.map((s) => s.id))}><RefreshCw size={13} /></button>
-                      <button class="icon-btn" title="合集操作" onclick={(e) => menuBelow(e.currentTarget, groupItems(sec.id, 'main'))}><Ellipsis size={14} /></button>
+          <tbody>
+            {#each visibleRows as r (r.key)}
+              {@const live = r.responded}
+              {@const isFull = live && r.maxPlayers > 0 && r.players >= r.maxPlayers}
+              {@const tone = pingTone(r.ping, live)}
+              {@const selected = activeInspectRow?.connectAddr === r.connectAddr}
+              {@const copyMode = app.launchState === 'running' || (r.vac && app.insecureLaunch) || !live}
+              {@const displayTags = r.tags.filter((t) => t !== 'empty' && t !== 'full' && t !== 'secure' && t !== 'insecure').slice(0, 4)}
+              <tr
+                class:off={!live}
+                class:selected
+                onclick={() => void inspectRow(r)}
+                ondblclick={() => connectRow(r)}
+                oncontextmenu={(e) => menuAt(e, rowMenuItems(r))}
+              >
+                <td class="c-fav">
+                  <button
+                    type="button"
+                    class="star-btn"
+                    class:on={r.starred}
+                    title={r.starred ? '取消收藏' : '收藏服务器'}
+                    onclick={(e) => { e.stopPropagation(); void toggleRowStar(r); }}
+                  >
+                    <Star size={13} fill={r.starred ? 'currentColor' : 'none'} />
+                  </button>
+                </td>
+
+                <td class="c-name">
+                  {#if edit?.kind === 'server' && edit.id === r.savedId}
+                    <input
+                      class="rename-inline"
+                      bind:value={editValue}
+                      maxlength={80}
+                      onclick={(e) => e.stopPropagation()}
+                      onkeydown={onEditKey}
+                      onblur={commitEdit}
+                      use:focusInput
+                    />
+                  {:else}
+                    <div class="name-cell">
+                      {#if r.password}<span class="lock-ic" title="需要密码"><Lock size={11} /></span>{/if}
+                      {#if r.vac}<span class="vac-pill" title="VAC 反作弊保护">VAC</span>{/if}
+                      <span class="srv-title" title={`${r.name}\nconnect ${r.connectAddr}`}>{r.name}</span>
+                    </div>
+                  {/if}
+                </td>
+
+                <td class="c-game">
+                  <span class="game-txt" title={r.gameDesc}>{r.gameDesc}</span>
+                </td>
+
+                <td class="c-players mono">
+                  {#if live}
+                    <div class="p-cell">
+                      <span class="p-text" class:populated={r.players > 0 && !isFull} class:full={isFull}>
+                        <b>{r.players}</b>/{r.maxPlayers || '—'}
+                      </span>
+                      {#if r.maxPlayers > 0}
+                        <span class="p-bar" aria-hidden="true">
+                          <i
+                            class:full={isFull}
+                            class:warm={!isFull && r.players / r.maxPlayers >= 0.75}
+                            style:width={`${Math.min(100, (r.players / r.maxPlayers) * 100)}%`}
+                          ></i>
+                        </span>
+                      {/if}
+                    </div>
+                  {:else}
+                    <span class="dim">—</span>
+                  {/if}
+                </td>
+
+                <td class="c-map">
+                  {#if r.campName}
+                    <span class="camp-txt" title={`${r.campName} (${r.map})`}>{r.campName}</span>
+                    <small class="map-sub mono">{r.map}</small>
+                  {:else}
+                    <span class="mono map-raw" title={r.map || r.connectAddr}>{r.map || r.connectAddr}</span>
+                  {/if}
+                </td>
+
+                <td class="c-tags">
+                  <div class="tags-wrap">
+                    {#each displayTags as t (t)}
+                      <button
+                        type="button"
+                        class="tchip mono"
+                        class:on={tagFilter.trim().toLowerCase() === t.toLowerCase()}
+                        title={`点击按标签 ${t} 筛选`}
+                        onclick={(e) => { e.stopPropagation(); toggleTagChip(t); }}
+                      >
+                        {t}
+                      </button>
+                    {/each}
+                  </div>
+                </td>
+
+                {#if browserTab === 'history'}
+                  <td class="c-recent mono">{formatLastPlayed(r.lastPlayed)}</td>
+                {/if}
+
+                <td class="c-ping">
+                  {#if live && r.ping !== null}
+                    <span class="ping-pill mono {tone}">
+                      <i class="pdot"></i>{r.ping} ms
                     </span>
-                  </div>
-                {/if}
-                {#if !folded}
-                  <div class="grid" data-zone={sec.id} class:zone-drop={drag?.over?.kind === 'slot' && drag.over.gid === sec.id && !sec.shown.length}>
-                    {#each sec.shown as s, i (s.id)}{@render savedCard(s, sec.id, i === sec.shown.length - 1)}{/each}
-                    {#if !sec.shown.length}
-                      <div class="zone-empty">{filtering ? '没有符合筛选条件的服务器。' : '拖入服务器或从互联网标签页点星标收藏。'}</div>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
+                  {:else if live}
+                    <span class="ping-pill mono">待测</span>
+                  {:else}
+                    <span class="ping-pill mono off">离线</span>
+                  {/if}
+                </td>
+
+                <td class="c-ops" onclick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    class="act-ic"
+                    class:on={selected}
+                    title="查看服务器内在线玩家详细状态"
+                    onclick={() => void inspectRow(r)}
+                  >
+                    <Eye size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    class="act-ic"
+                    title={`复制 connect ${r.connectAddr}`}
+                    onclick={() => void app.copyText(`connect ${r.connectAddr}`, '已复制连接命令')}
+                  >
+                    <Copy size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    class="join-btn"
+                    title={copyMode ? `复制 connect ${r.connectAddr}` : '启动并直连进入服务器'}
+                    onclick={() => connectRow(r)}
+                  >
+                    {copyMode ? '复制' : '连接'}
+                  </button>
+                </td>
+              </tr>
             {/each}
+          </tbody>
+        </table>
+
+        {#if renderLimit < unifiedSortedRows.length}
+          <div class="more-bar">
+            <button type="button" class="btn sm ghost" onclick={() => (renderLimit += PAGE_STEP)}>
+              继续加载剩余 {unifiedSortedRows.length - renderLimit} 台服务器…
+            </button>
+          </div>
+        {/if}
+      {/if}
+    </div>
+
+    <!-- 右侧液态玻璃悬浮抽屉：查看服务器内玩家详细状态（脱离文档流零抖动，Curtain Reveal 缓出展开） -->
+    {#if activeInspectRow}
+      {@const row = activeInspectRow}
+      {@const info = inspection}
+      {@const live = info ? info.status === 'online' : row.responded}
+      {@const playersCount = info?.players ?? row.players}
+      {@const maxCount = info?.maxPlayers ?? row.maxPlayers}
+      {@const botsCount = info?.bots ?? row.bots}
+      {@const curPing = info?.ping ?? row.ping}
+      {@const curMap = info?.map || row.map}
+      {@const curCamp = curMap ? campaignOf(curMap)?.name ?? '' : ''}
+      {@const curTags = info?.tags?.length ? info.tags : row.tags}
+      {@const tone = pingTone(curPing, live)}
+      {@const copyMode = app.launchState === 'running' || ((info?.vac ?? row.vac) && app.insecureLaunch) || !live}
+      <aside class="inspector-drawer" aria-label="服务器与在线玩家实时详情">
+        <i class="beam-top" aria-hidden="true"></i>
+
+        <header class="insp-head">
+          <div class="insp-title-wrap">
+            <div class="insp-badges">
+              <span class="g-badge">{info?.gameDesc || row.gameDesc}</span>
+              {#if info?.difficulty}<span class="d-badge">{info.difficulty}</span>{/if}
+              {#if curPing !== null}
+                <span class="ping-pill mono {tone}"><i class="pdot"></i>{curPing} ms</span>
+              {/if}
+            </div>
+            <h3 title={info?.name || row.name}>{info?.name || row.name}</h3>
+          </div>
+          <button type="button" class="close-btn" aria-label="关闭详情面板" onclick={closeInspector}><X size={15} /></button>
+        </header>
+
+        <div class="insp-kpis">
+          <div class="kpi">
+            <span>当前在线</span>
+            <b class="mono">{playersCount} / {maxCount || '—'}{#if botsCount} <small>(+{botsCount} Bot)</small>{/if}</b>
+          </div>
+          <div class="kpi">
+            <span>当前地图</span>
+            <b title={curMap}>{curCamp || curMap || '未知'}</b>
+            {#if curCamp && curMap}<small class="mono">{curMap}</small>{/if}
+          </div>
+          <div class="kpi wide">
+            <span>直连地址</span>
+            <div class="addr-row">
+              <code class="mono">connect {info?.connectAddr || row.connectAddr}</code>
+              <button
+                type="button"
+                class="mini-copy"
+                onclick={() => void app.copyText(`connect ${info?.connectAddr || row.connectAddr}`, '已复制连接命令')}
+              >
+                <Copy size={11} />复制
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="roster-head">
+          <div class="rh-left">
+            <Users size={14} />
+            <strong>服务器内玩家实时状态</strong>
+            {#if info?.playerList}<span class="cnt mono">{info.playerList.length}</span>{/if}
+          </div>
+          <div class="rh-ops">
+            <label class="watch-toggle" title="每 5 秒自动刷新该服务器人数与玩家状态，方便满员服盯空位">
+              <input type="checkbox" bind:checked={watchLive} />
+              <span>5s 盯服</span>
+            </label>
+            <button
+              type="button"
+              class="mini-refresh"
+              disabled={inspecting}
+              onclick={() => void inspectRow(row, true)}
+              title="立即刷新玩家列表"
+            >
+              <RefreshCw size={12} class={inspecting ? 'spin' : ''} />
+            </button>
+          </div>
+        </div>
+
+        <div class="roster-body">
+          {#if inspecting && !info}
+            <p class="insp-hint">正在向服务器请求 A2S_PLAYER 实时玩家名单与得分…</p>
+          {:else if info?.status === 'timeout' || info?.status === 'error'}
+            <p class="insp-hint warn">{info.error || '服务器暂未响应实时查询，可能是防火墙限制或已离线。'}</p>
+          {:else if !sortedPlayers.length}
+            <p class="insp-hint">
+              {playersCount > 0
+                ? '该服务器已开启玩家名单隐私保护或全部为连接中状态。'
+                : '当前服务器内暂无真人玩家（空服待入），可直接点击下方连接开房！'}
+            </p>
+          {:else}
+            <table class="player-table">
+              <thead>
+                <tr>
+                  <th class="p-idx">#</th>
+                  <th>
+                    <button type="button" class="pth" onclick={() => togglePlayerSort('name')}>
+                      玩家昵称 {#if playerSortField === 'name'}{playerSortDir === 'asc' ? '▲' : '▼'}{/if}
+                    </button>
+                  </th>
+                  <th class="p-score">
+                    <button type="button" class="pth" onclick={() => togglePlayerSort('score')}>
+                      得分 {#if playerSortField === 'score'}{playerSortDir === 'desc' ? '▼' : '▲'}{/if}
+                    </button>
+                  </th>
+                  <th class="p-time">
+                    <button type="button" class="pth" onclick={() => togglePlayerSort('seconds')}>
+                      在线时长 {#if playerSortField === 'seconds'}{playerSortDir === 'desc' ? '▼' : '▲'}{/if}
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each sortedPlayers as p, idx (`${idx}-${p.name}`)}
+                  <tr>
+                    <td class="p-idx mono">{idx + 1}</td>
+                    <td class="p-nm" title={p.name || '正在载入游戏…'}>
+                      {p.name || '正在载入游戏…'}
+                    </td>
+                    <td class="p-score mono">{p.score}</td>
+                    <td class="p-time mono">{formatDuration(p.seconds)}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {/if}
+
+          {#if curTags.length}
+            <div class="insp-tags">
+              <div class="t-lbl">服务器原生标签 (点击过滤同类服)</div>
+              <div class="tags-wrap">
+                {#each curTags as t (t)}
+                  <button type="button" class="tchip mono" onclick={() => toggleTagChip(t)}>{t}</button>
+                {/each}
+              </div>
+            </div>
           {/if}
         </div>
-      </div>
-    </div>
-  {/if}
 
-  {#if selecting}
-    {@const picked = serversOf(selected)}
-    {@const allFav = picked.every((s) => s.favorite)}
-    <footer class="bulk fade-in">
-      <span class="count">已选 <b class="mono">{selected.length}</b> 台</span>
-      <button class="btn sm" onclick={(e) => menuBelow(e.currentTarget, moveItems(selected))}><FolderInput size={13} />移动到</button>
-      <button class="btn sm" onclick={() => app.setServersFavorite(selected, !allFav)}><Star size={13} />{allFav ? '取消收藏' : '收藏'}</button>
-      <button class="btn sm" onclick={() => app.refreshServers([...selected])}><RefreshCw size={13} />刷新</button>
-      <button class="btn sm" onclick={() => app.copyText(listText('服务器', picked), `已复制 ${picked.length} 条连接命令`)}><Copy size={13} />复制命令</button>
-      <button class="btn sm danger-btn" onclick={() => app.removeServers([...selected])}><Trash2 size={13} />移除</button>
-      <span class="grow"></span>
-      <button class="btn sm ghost" onclick={() => (selected = [])}><X size={13} />取消选择 <span class="key mono">Esc</span></button>
-    </footer>
-  {:else}
-    <footer class="hub-foot">
-      <span>
-        {#if browserTab === 'collections'}
-          {app.serversRefreshing ? '正在刷新已保存服务器…' : `合集已保存 ${app.servers.length} 台 · ${stat(app.servers).online} 台在线`}
-        {:else}
-          已同步游戏内服务器目录（共扫描 {discovery?.scannedCount ?? 0} 个节点 · 双击任意服务器即可直连或复制 connect 命令）
-        {/if}
-      </span>
-      <span>
-        {app.launchConfig.mode === 'clean'
-          ? '纯净对抗 · 使用 Steam 原版目录'
-          : app.insecureLaunch
-            ? 'L4N 平台启动 · 当前带 -insecure，VAC 服务器自动复制连接命令'
-            : 'L4N 平台启动 · 保持 Steam 在线登录'}
-      </span>
-    </footer>
-  {/if}
+        <footer class="insp-foot">
+          <button
+            type="button"
+            class="btn ghost sm-h"
+            onclick={() => void toggleRowStar(row)}
+          >
+            <Star size={13} fill={row.starred ? 'currentColor' : 'none'} />
+            {row.starred ? '已收藏' : '收藏'}
+          </button>
+          <button
+            type="button"
+            class="btn primary sm-h go-wide"
+            onclick={() => connectRow(row)}
+          >
+            {#if copyMode}
+              <Copy size={13} />复制 connect 命令
+            {:else}
+              <Play size={13} fill="currentColor" />立即启动并直连
+            {/if}
+          </button>
+        </footer>
+      </aside>
+    {/if}
+  </div>
+
+  <footer class="hub-foot">
+    <span>
+      单击任意行查看服务器内玩家实时状态 · 双击直接连接 · 点击「玩家 / 延迟 / 名称 / 游戏 / 地图」列头均可切换正序 ▲ 与倒序 ▼
+    </span>
+    <span>
+      {app.launchConfig.mode === 'clean'
+        ? '纯净对抗 · 使用 Steam 原版目录'
+        : app.insecureLaunch
+          ? 'L4N 平台启动 · 当前带 -insecure，VAC 服务器自动复制连接命令'
+          : 'L4N 平台启动 · 保持 Steam 在线登录'}
+    </span>
+  </footer>
 </section>
 
-{#if drag}
-  <div class="drag-chip" style:left="{drag.x + 14}px" style:top="{drag.y + 14}px">{dragLabel}</div>
-{/if}
 {#if menu}
   <Menu items={menu.items} x={menu.x} y={menu.y} onclose={closeMenu} />
 {/if}
@@ -1373,49 +1418,50 @@
     min-height: 0;
   }
 
-  /* 顶部液态流光导航条 */
+  /* 顶部导航栏 */
   .top-island {
     position: relative;
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 10px 14px;
-    padding: 12px 20px 10px;
-    background: color-mix(in srgb, var(--md-surface) 45%, rgb(10 22 18 / 0.42));
+    gap: 8px 12px;
+    padding: 10px 18px;
+    background: color-mix(in srgb, var(--md-surface) 46%, rgb(10 22 18 / 0.45));
     backdrop-filter: blur(18px);
     border-bottom: 1px solid rgb(255 255 255 / 0.08);
+    flex: none;
   }
   .beam-top {
     position: absolute;
     top: 0;
-    left: 12%;
-    right: 12%;
+    left: 10%;
+    right: 10%;
     height: 1.5px;
-    background: linear-gradient(90deg, transparent, rgb(52 211 153 / 0.72), rgb(167 243 208 / 0.9), rgb(52 211 153 / 0.72), transparent);
+    background: linear-gradient(90deg, transparent, rgb(52 211 153 / 0.78), rgb(167 243 208 / 0.92), rgb(52 211 153 / 0.78), transparent);
     pointer-events: none;
   }
   .cat-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 3px;
     padding: 3px;
-    border-radius: 14px;
-    background: rgb(0 0 0 / 0.22);
+    border-radius: 13px;
+    background: rgb(0 0 0 / 0.24);
     border: 1px solid rgb(255 255 255 / 0.09);
   }
   .cat-tab {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 30px;
-    padding: 0 11px;
-    border-radius: 10px;
+    height: 29px;
+    padding: 0 10px;
+    border-radius: 9px;
     font-size: 12.5px;
     font-weight: 550;
     color: var(--fg-2);
-    transition: background 160ms, color 160ms;
+    transition: background 150ms, color 150ms;
   }
   .cat-tab:hover {
     color: var(--fg);
@@ -1428,46 +1474,43 @@
   }
   .cat-sep {
     width: 1px;
-    height: 16px;
+    height: 15px;
     margin: 0 3px;
     background: rgb(255 255 255 / 0.14);
   }
   .cnt {
-    height: 17px;
-    padding: 0 5.5px;
+    height: 16px;
+    padding: 0 5px;
     border-radius: 99px;
     font-size: 10.5px;
     font-style: normal;
-    line-height: 17px;
+    line-height: 16px;
     background: rgb(255 255 255 / 0.09);
-    color: inherit;
-    opacity: 0.86;
   }
   .cnt.live {
     background: #10b981;
     color: #022c22;
     font-weight: 700;
-    opacity: 1;
   }
 
   .top-right-ops {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 7px;
+    gap: 6px;
   }
   .sm-h {
-    height: 31px;
-    padding: 0 12px;
-    border-radius: 11px;
-    font-size: 12.5px;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 10px;
+    font-size: 12px;
   }
   .emerald-status {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 11px;
+    height: 27px;
+    padding: 0 10px;
     border-radius: 99px;
     font-size: 12px;
     font-weight: 550;
@@ -1477,60 +1520,82 @@
   }
   .emerald-status.scanning {
     color: #fde68a;
-    background: rgb(245 158 11 / 0.15);
+    background: rgb(245 158 11 / 0.16);
     border-color: rgb(251 191 36 / 0.34);
   }
   .emerald-status .breath {
-    width: 6.5px;
-    height: 6.5px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: #34d399;
-    box-shadow: 0 0 8px #34d399;
+    box-shadow: 0 0 7px #34d399;
     animation: pulseBeat 1.8s ease-in-out infinite;
   }
   .emerald-status.scanning .breath {
     background: #fbbf24;
-    box-shadow: 0 0 8px #fbbf24;
+    box-shadow: 0 0 7px #fbbf24;
   }
   @keyframes pulseBeat {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.4; transform: scale(0.84); }
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.4; }
   }
 
-  /* 搜索与快捷标签条 */
+  .add-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 18px;
+    background: rgb(0 0 0 / 0.22);
+    border-bottom: 1px solid var(--line-soft);
+    flex: none;
+  }
+  .add-input {
+    flex: 1;
+    height: 31px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    background: rgb(0 0 0 / 0.26);
+    font-size: 12.5px;
+  }
+  .err-inline {
+    font-size: 12px;
+    color: #fca5a5;
+  }
+
+  /* 双检索与快捷标签条 */
   .filter-island {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 20px;
+    gap: 7px;
+    padding: 8px 18px;
     border-bottom: 1px solid var(--line-soft);
     background: color-mix(in srgb, var(--md-surface) 28%, transparent);
+    flex: none;
   }
   .filter-row-1 {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 7px;
+    gap: 6px;
   }
   .search-wide {
     display: flex;
     align-items: center;
-    gap: 7px;
-    flex: 1 1 320px;
-    max-width: 520px;
-    height: 32px;
-    padding: 0 9px 0 12px;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--md-surface-container-high) 78%, rgb(0 0 0 / 0.18));
-    border: 1px solid rgb(255 255 255 / 0.09);
+    gap: 6px;
+    flex: 1 1 280px;
+    max-width: 440px;
+    height: 31px;
+    padding: 0 8px 0 11px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--md-surface-container-high) 78%, rgb(0 0 0 / 0.2));
+    border: 1px solid rgb(255 255 255 / 0.1);
     color: var(--fg-3);
-    transition: border-color 160ms, background 160ms;
   }
-  .search-wide:focus-within {
+  .search-wide:focus-within, .tag-input-box:focus-within {
     border-color: rgb(52 211 153 / 0.55);
-    background: color-mix(in srgb, var(--md-surface-bright) 86%, transparent);
   }
-  .search-wide input {
+  .search-wide input, .tag-input-box input {
     flex: 1;
     min-width: 0;
     height: 100%;
@@ -1540,64 +1605,97 @@
     font-size: 12.5px;
     color: var(--fg);
   }
-  .search-wide .clear {
+  .tag-input-box {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: 185px;
+    height: 31px;
+    padding: 0 8px 0 10px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--md-surface-container-high) 78%, rgb(0 0 0 / 0.2));
+    border: 1px solid rgb(255 255 255 / 0.1);
+    color: #6ee7b7;
+  }
+  .clear {
     display: grid;
     place-items: center;
     color: var(--fg-3);
   }
 
-  .view-switch {
+  .pick {
+    position: relative;
     display: inline-flex;
-    padding: 2px;
-    border-radius: 10px;
-    background: rgb(0 0 0 / 0.2);
-    border: 1px solid rgb(255 255 255 / 0.08);
-  }
-  .view-switch button {
-    width: 28px;
-    height: 26px;
-    border-radius: 8px;
-    display: grid;
-    place-items: center;
+    align-items: center;
     color: var(--fg-3);
   }
-  .view-switch button.on {
-    color: #ecfdf5;
-    background: rgb(16 185 129 / 0.28);
+  .pick select {
+    appearance: none;
+    height: 31px;
+    padding: 0 25px 0 10px;
+    border-radius: 10px;
+    border: 1px solid rgb(255 255 255 / 0.09);
+    background: color-mix(in srgb, var(--md-surface-container-high) 80%, transparent);
+    color: var(--fg-2);
+    font-size: 12px;
+    cursor: pointer;
   }
+  .pick :global(svg) {
+    position: absolute;
+    right: 8px;
+    pointer-events: none;
+  }
+
+  .sort-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 29px;
+    padding: 0 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    color: var(--fg-2);
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(255 255 255 / 0.09);
+  }
+  .sort-pill:hover {
+    color: var(--fg);
+    background: rgb(255 255 255 / 0.1);
+  }
+  .sort-pill.on {
+    color: #ecfdf5;
+    background: rgb(16 185 129 / 0.22);
+    border-color: rgb(52 211 153 / 0.42);
+    font-weight: 600;
+  }
+
+  .grow { flex: 1; }
+  .auto { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--fg-2); }
 
   .tag-pills {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
-  }
-  .tag-lbl {
-    display: inline-flex;
-    align-items: center;
     gap: 4px;
-    font-size: 11.5px;
-    color: var(--fg-3);
-    margin-right: 2px;
   }
   .tpill {
-    height: 24px;
-    padding: 0 10px;
+    height: 22px;
+    padding: 0 9px;
     border-radius: 99px;
     font-size: 11.5px;
     color: var(--fg-2);
-    background: rgb(255 255 255 / 0.05);
-    border: 1px solid rgb(255 255 255 / 0.08);
-    transition: background 150ms, border-color 150ms, color 150ms;
+    background: rgb(255 255 255 / 0.045);
+    border: 1px solid rgb(255 255 255 / 0.07);
+    transition: background 140ms, border-color 140ms;
   }
   .tpill:hover {
     color: var(--fg);
-    background: rgb(255 255 255 / 0.09);
+    background: rgb(255 255 255 / 0.1);
   }
   .tpill.on {
     color: #ecfdf5;
     background: rgb(16 185 129 / 0.24);
-    border-color: rgb(52 211 153 / 0.45);
+    border-color: rgb(52 211 153 / 0.48);
     font-weight: 600;
   }
   .reset-link {
@@ -1605,478 +1703,621 @@
     color: #6ee7b7;
     padding: 0 6px;
   }
-  .reset-link:hover {
-    text-decoration: underline;
-  }
   .match-count {
     margin-left: auto;
-    font-size: 11.5px;
-    color: var(--fg-3);
-  }
-
-  /* 舞台区 */
-  .discover-stage {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding-bottom: 18px;
-  }
-  .collections-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  /* 液态流光服务器卡片 */
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
-    gap: 13px;
-    padding: 14px 20px 20px;
-  }
-  .dcard, .card {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    outline: none;
-    border-radius: 16px;
-    background: linear-gradient(165deg, color-mix(in srgb, var(--md-surface-container-high) 76%, rgb(16 32 26 / 0.45)), color-mix(in srgb, var(--md-surface-container) 82%, rgb(10 18 15 / 0.55)));
-    backdrop-filter: blur(16px);
-    border: 1px solid rgb(255 255 255 / 0.1);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
-    transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms;
-  }
-  .beam-line {
-    position: absolute;
-    top: 0;
-    left: 16%;
-    right: 16%;
-    height: 1px;
-    background: linear-gradient(90deg, transparent, rgb(52 211 153 / 0.55), transparent);
-    z-index: 2;
-    pointer-events: none;
-    opacity: 0.7;
-  }
-  @media (hover: hover) and (pointer: fine) {
-    .dcard:hover, .card:not(.picked):hover {
-      transform: translateY(-2px);
-      border-color: rgb(52 211 153 / 0.36);
-      box-shadow: 0 14px 28px -16px rgb(0 0 0 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.18);
-    }
-    .dcard:hover .banner img, .card:hover .banner img {
-      transform: scale(1.05);
-    }
-  }
-  .dcard.off, .card.off {
-    opacity: 0.68;
-  }
-  .card.picked {
-    background: var(--md-secondary-container);
-    box-shadow: 0 0 0 2px var(--md-primary);
-  }
-  .card.moving { opacity: .35; }
-  .card.ins-before::before, .card.ins-after::after { content: ''; position: absolute; top: 4px; bottom: 4px; width: 3px; border-radius: 2px; background: var(--md-primary); }
-  .card.ins-before::before { left: -9px; }
-  .card.ins-after::after { right: -9px; }
-
-  .banner {
-    position: relative;
-    flex: none;
-    height: 92px;
-    border-radius: 15px 15px 0 0;
-    overflow: hidden;
-    background: #0b0d12;
-    isolation: isolate;
-  }
-  .banner img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: 50% 70%;
-    transition: transform 550ms var(--ease-out), filter var(--dur);
-  }
-  .banner::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    background: linear-gradient(180deg, rgb(0 0 0 / 0.25) 0%, transparent 42%, rgb(0 0 0 / 0.72) 100%);
-  }
-  .dcard.off .banner img, .card.off .banner img {
-    filter: grayscale(1) brightness(0.65);
-  }
-  .game-pill {
-    position: absolute;
-    top: 7px;
-    left: 8px;
-    z-index: 1;
-    max-width: calc(100% - 48px);
-    height: 21px;
-    padding: 0 8px;
-    border-radius: 99px;
     font-size: 11px;
-    font-weight: 600;
-    line-height: 21px;
-    color: #ecfdf5;
-    background: rgb(12 26 21 / 0.72);
-    backdrop-filter: blur(8px);
-    border: 1px solid rgb(255 255 255 / 0.16);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .idx, .star, .map { z-index: 1; }
-  .idx {
-    position: absolute; top: 7px; left: 7px; display: flex; align-items: center; justify-content: center; min-width: 28px; height: 22px; padding: 0 6px;
-    border-radius: 8px; color: rgb(255 255 255 / .9); font-size: 11.5px; text-shadow: 0 1px 3px rgb(0 0 0 / .8);
-  }
-  .idx:hover, .idx.show { background: rgb(0 0 0 / .45); }
-  .idx .box { display: none; place-items: center; width: 14px; height: 14px; border: 1.5px solid rgb(255 255 255 / .85); border-radius: 4px; }
-  .idx:hover .num, .idx.show .num { display: none; }
-  .idx:hover .box, .idx.show .box { display: grid; }
-  .idx.on { background: var(--md-primary); color: var(--md-on-primary); }
-
-  .star {
-    position: absolute;
-    top: 6px;
-    right: 6px;
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 9px;
-    color: rgb(255 255 255 / 0.88);
-    background: rgb(0 0 0 / 0.32);
-    backdrop-filter: blur(6px);
-    transition: color 150ms, background 150ms, transform 150ms;
-  }
-  .star:hover {
-    background: rgb(0 0 0 / 0.56);
-    transform: scale(1.06);
-  }
-  .star.on {
-    color: #fbbf24;
-    background: rgb(0 0 0 / 0.5);
+    color: var(--fg-3);
   }
 
-  .map {
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    color: #fff;
-    font-size: 12px;
-    white-space: nowrap;
-    text-shadow: 0 1px 3px rgb(0 0 0 / 0.7);
-  }
-  .camp {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    font-weight: 550;
-  }
-  .map-code {
-    font-size: 10.5px;
-    color: rgb(226 232 240 / 0.82);
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .chs { display: inline-flex; align-items: center; gap: 3px; flex: none; margin-left: auto; }
-  .chs i { width: 10px; height: 3px; border-radius: 2px; background: rgb(255 255 255 / .28); }
-  .chs i.on { background: rgb(255 255 255 / .6); }
-  .chs i.cur { background: #fff; }
-  .code, .seen { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-
-  .body {
+  /* 主体容器 */
+  .stage-wrap {
+    position: relative;
     flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  /* 我的合集左侧栏 */
+  .side {
+    width: 178px;
+    flex: none;
+    border-right: 1px solid var(--line-soft);
+    padding: 12px 8px;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
-    min-width: 0;
-    padding: 10px 12px 11px;
+    gap: 14px;
   }
-  .name {
-    min-height: 38px;
-    font-size: 13.8px;
-    font-weight: 600;
-    line-height: 19px;
-    color: var(--fg);
-    overflow: hidden;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow-wrap: anywhere;
-  }
-  .tag-strip {
+  .group { display: flex; flex-direction: column; gap: 2px; }
+  .gh { display: flex; align-items: center; justify-content: space-between; height: 24px; padding: 0 4px 0 8px; }
+  .item {
+    width: 100%;
+    text-align: left;
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    min-height: 20px;
-    margin-top: 5px;
-  }
-  .tchip {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: 6px;
-    font-size: 10.5px;
-    color: rgb(203 213 225 / 0.82);
-    background: rgb(255 255 255 / 0.06);
-    border: 1px solid rgb(255 255 255 / 0.08);
-  }
-  .tchip.vac {
-    color: #6ee7b7;
-    background: rgb(16 185 129 / 0.14);
-    border-color: rgb(52 211 153 / 0.28);
-  }
-  .tchip.mode {
-    color: #bae6fd;
-    background: rgb(14 165 233 / 0.14);
-    border-color: rgb(56 189 248 / 0.25);
-  }
-  .tchip.warn {
-    color: #fde68a;
-    background: rgb(245 158 11 / 0.16);
-  }
-
-  .meta { margin-top: 3px; font-size: 12px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .stat { display: flex; align-items: baseline; gap: 2px; margin-top: 10px; }
-  .stat .n { font-family: var(--font-display); font-weight: 600; font-size: 20px; line-height: 20px; color: var(--fg); font-variant-numeric: tabular-nums; }
-  .stat .n.zero { color: var(--fg-4); }
-  .stat .cap { font-size: 12.5px; color: var(--fg-3); }
-  .stat .state { margin-left: auto; font-size: 11.5px; color: var(--fg-3); }
-  .stat .state.live-slot { color: #6ee7b7; font-weight: 550; }
-  .stat .state.err { color: var(--danger); }
-
-  .seats { display: flex; gap: 3px; height: 5px; margin-top: 6px; }
-  .seats i { flex: 1; border-radius: 3px; background: color-mix(in srgb, var(--md-on-surface) 12%, transparent); }
-  .seats i.on { background: #34d399; box-shadow: 0 0 6px rgb(52 211 153 / 0.45); }
-  .meter { height: 5px; margin-top: 6px; border-radius: 3px; background: color-mix(in srgb, var(--md-on-surface) 12%, transparent); overflow: hidden; }
-  .meter i { display: block; height: 100%; border-radius: 3px; background: #34d399; }
-  .dcard.warm .seats i.on, .card.warm .seats i.on, .dcard.warm .meter i, .card.warm .meter i { background: #fbbf24; }
-  .dcard.full .seats i.on, .card.full .seats i.on, .dcard.full .meter i, .card.full .meter i { background: #f87171; }
-
-  .foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: auto;
-    padding-top: 10px;
-  }
-  .ping-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
+    gap: 6px;
+    height: 30px;
     padding: 0 8px;
-    border-radius: 99px;
-    font-size: 11.5px;
-    color: var(--fg-3);
-    background: rgb(255 255 255 / 0.05);
-    border: 1px solid rgb(255 255 255 / 0.08);
+    border-radius: 9px;
+    font-size: 12.5px;
+    color: var(--fg-2);
+    cursor: pointer;
   }
-  .ping-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--fg-4);
-  }
-  .ping-badge.emerald {
-    color: #6ee7b7;
-    background: rgb(16 185 129 / 0.14);
-    border-color: rgb(52 211 153 / 0.3);
-  }
-  .ping-badge.emerald .ping-dot {
-    background: #34d399;
-    box-shadow: 0 0 6px #34d399;
-  }
-  .ping-badge.amber {
-    color: #fde68a;
-    background: rgb(245 158 11 / 0.14);
-    border-color: rgb(251 191 36 / 0.3);
-  }
-  .ping-badge.amber .ping-dot { background: #fbbf24; }
-  .ping-badge.coral {
-    color: #fca5a5;
-    background: rgb(239 68 68 / 0.14);
-    border-color: rgb(248 113 113 / 0.3);
-  }
-  .ping-badge.coral .ping-dot { background: #f87171; }
+  .item:hover { background: var(--hover); color: var(--fg); }
+  .item.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); font-weight: 600; }
+  .item .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .n { font-size: 11.5px; color: var(--fg-3); }
+  .item .lic { display: grid; place-items: center; width: 15px; }
+  .group-menu { width: 22px; height: 22px; margin-right: -4px; }
+  .inline { height: 29px; padding: 0 8px; font-size: 12.5px; }
 
-  .go { display: inline-flex; align-items: center; gap: 4px; }
-  .go .icon-btn { width: 26px; height: 26px; }
-  .go .btn { gap: 4px; height: 26px; padding: 0 11px; border-radius: 9px; font-size: 12px; }
-  .connect {
-    background: color-mix(in srgb, #10b981 24%, rgb(16 36 28 / 0.85));
-    border: 1px solid rgb(52 211 153 / 0.35);
-    color: #ecfdf5;
-    font-weight: 600;
+  /* 无图片高帧率服务器列表 */
+  .table-container {
+    flex: 1;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: auto;
   }
-  .connect:hover:not(:disabled) {
-    background: #10b981;
-    color: #022c22;
-  }
-
-  /* 现代化液态玻璃高密度表格视图 */
-  .modern-table-wrap {
-    margin: 12px 20px 18px;
-    border-radius: 16px;
-    border: 1px solid rgb(255 255 255 / 0.1);
-    background: color-mix(in srgb, var(--md-surface) 58%, rgb(10 20 16 / 0.55));
-    backdrop-filter: blur(16px);
-    overflow: hidden;
-  }
-  .modern-table {
+  .srv-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 12.5px;
     text-align: left;
+    table-layout: fixed;
   }
-  .modern-table thead th {
-    height: 36px;
-    padding: 0 10px;
+  .srv-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: 34px;
+    padding: 0 8px;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--fg-3);
-    background: rgb(0 0 0 / 0.22);
-    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+    background: rgb(12 22 18 / 0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid rgb(255 255 255 / 0.09);
+    white-space: nowrap;
+    user-select: none;
+  }
+  .th-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 4px;
+    margin-left: -4px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-3);
+  }
+  .th-sort:hover {
+    color: var(--fg);
+    background: rgb(255 255 255 / 0.06);
+  }
+  .th-sort.active {
+    color: #6ee7b7;
+  }
+  .th-sort :global(.dim-ic) {
+    opacity: 0.42;
+  }
+
+  .c-fav { width: 34px; text-align: center; }
+  .c-name { width: 28%; min-width: 210px; }
+  .c-game { width: 13%; min-width: 110px; }
+  .c-players { width: 88px; }
+  .c-map { width: 16%; min-width: 135px; }
+  .c-tags { width: 19%; min-width: 150px; }
+  .c-recent { width: 92px; }
+  .c-ping { width: 78px; }
+  .c-ops { width: 118px; text-align: right; padding-right: 14px !important; }
+
+  .srv-table tbody tr {
+    border-bottom: 1px solid rgb(255 255 255 / 0.045);
+    cursor: pointer;
+  }
+  .srv-table tbody tr:hover {
+    background: rgb(255 255 255 / 0.055);
+  }
+  .srv-table tbody tr.selected {
+    background: rgb(16 185 129 / 0.14);
+  }
+  .srv-table tbody tr.off {
+    opacity: 0.52;
+  }
+  .srv-table td {
+    height: 36px;
+    padding: 3px 8px;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+
+  .star-btn {
+    color: rgb(255 255 255 / 0.28);
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+  .star-btn:hover { color: #fde68a; background: rgb(255 255 255 / 0.06); }
+  .star-btn.on { color: #fbbf24; }
+
+  .name-cell {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .lock-ic { color: #fbbf24; display: inline-grid; flex: none; }
+  .vac-pill {
+    height: 15px;
+    padding: 0 4.5px;
+    border-radius: 4px;
+    font-size: 9.5px;
+    line-height: 15px;
+    color: #6ee7b7;
+    background: rgb(16 185 129 / 0.15);
+    border: 1px solid rgb(52 211 153 / 0.26);
+    flex: none;
+  }
+  .srv-title {
+    font-weight: 550;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .modern-table tbody tr {
-    border-bottom: 1px solid rgb(255 255 255 / 0.05);
-    transition: background 140ms;
+  .rename-inline {
+    width: 100%;
+    height: 26px;
+    padding: 0 6px;
+    font-size: 12.5px;
   }
-  .modern-table tbody tr:hover {
-    background: rgb(16 185 129 / 0.09);
+  .game-txt {
+    display: block;
+    color: var(--fg-2);
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .modern-table tbody tr.off {
-    opacity: 0.58;
+
+  .p-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 66px;
   }
-  .modern-table td {
-    height: 40px;
-    padding: 4px 10px;
+  .p-text {
+    font-size: 12px;
+    color: var(--fg-3);
+    line-height: 1;
+  }
+  .p-text.populated {
+    color: #6ee7b7;
+  }
+  .p-text.populated b {
+    color: #ecfdf5;
+    font-weight: 700;
+  }
+  .p-text.full {
+    color: #fca5a5;
+  }
+  .p-bar {
+    height: 3px;
+    border-radius: 99px;
+    background: rgb(255 255 255 / 0.1);
+    overflow: hidden;
+  }
+  .p-bar i {
+    display: block;
+    height: 100%;
+    background: #34d399;
+  }
+  .p-bar i.warm { background: #fbbf24; }
+  .p-bar i.full { background: #f87171; }
+
+  .camp-txt {
+    display: block;
+    font-size: 12px;
+    color: var(--fg);
+    line-height: 1.2;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .map-sub {
+    display: block;
+    font-size: 10px;
+    color: var(--fg-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .map-raw {
+    display: block;
+    font-size: 11.5px;
+    color: var(--fg-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tags-wrap {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .tchip {
+    height: 18px;
+    padding: 0 5.5px;
+    border-radius: 5px;
+    font-size: 10.5px;
+    color: rgb(203 213 225 / 0.82);
+    background: rgb(255 255 255 / 0.055);
+    border: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .tchip:hover, .tchip.on {
+    color: #ecfdf5;
+    background: rgb(16 185 129 / 0.24);
+    border-color: rgb(52 211 153 / 0.45);
+  }
+
+  .ping-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 99px;
+    font-size: 11px;
+    color: var(--fg-3);
+    background: rgb(255 255 255 / 0.05);
+  }
+  .pdot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--fg-4);
+  }
+  .ping-pill.emerald {
+    color: #6ee7b7;
+    background: rgb(16 185 129 / 0.14);
+  }
+  .ping-pill.emerald .pdot { background: #34d399; }
+  .ping-pill.amber {
+    color: #fde68a;
+    background: rgb(245 158 11 / 0.14);
+  }
+  .ping-pill.amber .pdot { background: #fbbf24; }
+  .ping-pill.coral {
+    color: #fca5a5;
+    background: rgb(239 68 68 / 0.14);
+  }
+  .ping-pill.coral .pdot { background: #f87171; }
+
+  .act-ic {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    display: inline-grid;
+    place-items: center;
+    color: var(--fg-3);
     vertical-align: middle;
   }
-  .col-fav { width: 34px; text-align: center; }
-  .tbl-star { color: var(--fg-4); display: inline-grid; place-items: center; }
-  .tbl-star.on { color: #fbbf24; }
-  .t-name {
+  .act-ic:hover, .act-ic.on {
+    color: #ecfdf5;
+    background: rgb(16 185 129 / 0.22);
+  }
+  .join-btn {
+    height: 24px;
+    padding: 0 9px;
+    margin-left: 2px;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #ecfdf5;
+    background: color-mix(in srgb, #10b981 24%, rgb(16 36 28 / 0.85));
+    border: 1px solid rgb(52 211 153 / 0.35);
+    vertical-align: middle;
+  }
+  .join-btn:hover {
+    background: #10b981;
+    color: #022c22;
+  }
+
+  .more-bar {
+    display: flex;
+    justify-content: center;
+    padding: 12px;
+  }
+
+  /* 右侧悬浮玩家详情抽屉（Floating Overlay + Curtain Reveal） */
+  .inspector-drawer {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    bottom: 8px;
+    width: min(384px, 92vw);
+    z-index: 25;
+    display: flex;
+    flex-direction: column;
+    border-radius: 18px;
+    background: linear-gradient(165deg, rgb(14 27 23 / 0.94), rgb(9 17 14 / 0.97));
+    backdrop-filter: blur(26px);
+    border: 1px solid rgb(255 255 255 / 0.15);
+    box-shadow: -18px 0 48px -12px rgb(0 0 0 / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.16);
+    overflow: hidden;
+    animation: drawerReveal 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  @keyframes drawerReveal {
+    from { opacity: 0; transform: translateX(18px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+
+  .insp-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 15px 11px;
+    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .insp-title-wrap {
+    min-width: 0;
+    flex: 1;
+  }
+  .insp-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+  .g-badge, .d-badge {
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 19px;
+    font-weight: 600;
+  }
+  .g-badge {
+    color: #a7f3d0;
+    background: rgb(16 185 129 / 0.18);
+    border: 1px solid rgb(52 211 153 / 0.3);
+  }
+  .d-badge {
+    color: #fde68a;
+    background: rgb(245 158 11 / 0.18);
+  }
+  .insp-head h3 {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 650;
+    line-height: 1.4;
+    color: #f0fdf4;
+    overflow-wrap: anywhere;
+  }
+  .close-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    color: var(--fg-3);
+    flex: none;
+  }
+  .close-btn:hover { background: rgb(255 255 255 / 0.09); color: #fff; }
+
+  .insp-kpis {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+    padding: 10px 14px;
+    border-bottom: 1px solid rgb(255 255 255 / 0.07);
+  }
+  .kpi {
+    padding: 7px 10px;
+    border-radius: 10px;
+    background: rgb(255 255 255 / 0.04);
+    border: 1px solid rgb(255 255 255 / 0.06);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .kpi.wide {
+    grid-column: 1 / -1;
+  }
+  .kpi > span {
+    font-size: 10.5px;
+    color: var(--fg-3);
+  }
+  .kpi > b {
+    font-size: 13px;
+    color: #ecfdf5;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kpi > b small, .kpi > small {
+    font-size: 10.5px;
+    font-weight: 400;
+    color: var(--fg-3);
+  }
+  .addr-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .addr-row code {
+    font-size: 11.5px;
+    color: #a7f3d0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mini-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    color: #6ee7b7;
+    flex: none;
+  }
+
+  .roster-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px 6px;
+  }
+  .rh-left {
     display: flex;
     align-items: center;
     gap: 6px;
-    max-width: 320px;
-    font-weight: 550;
-    color: var(--fg);
+    font-size: 12.5px;
+    color: #ecfdf5;
   }
-  .t-name span:last-child {
+  .rh-ops {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .watch-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: #a7f3d0;
+    cursor: pointer;
+  }
+  .mini-refresh {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    color: var(--fg-2);
+    background: rgb(255 255 255 / 0.06);
+  }
+  .mini-refresh:hover { background: rgb(255 255 255 / 0.14); color: #fff; }
+
+  .roster-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .insp-hint {
+    margin: 0;
+    padding: 20px 12px;
+    border-radius: 11px;
+    background: rgb(255 255 255 / 0.035);
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--fg-3);
+  }
+  .insp-hint.warn {
+    color: #fde68a;
+  }
+
+  .player-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .player-table thead th {
+    height: 28px;
+    padding: 0 6px;
+    font-size: 11px;
+    color: var(--fg-3);
+    border-bottom: 1px solid rgb(255 255 255 / 0.08);
+    text-align: left;
+  }
+  .pth {
+    font-size: 11px;
+    font-weight: 600;
+    color: inherit;
+    padding: 0;
+  }
+  .pth:hover { color: #6ee7b7; }
+  .player-table td {
+    height: 30px;
+    padding: 2px 6px;
+    border-bottom: 1px solid rgb(255 255 255 / 0.04);
+  }
+  .p-idx { width: 26px; color: var(--fg-4); }
+  .p-nm {
+    max-width: 170px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    color: #f1f5f9;
+    font-weight: 550;
   }
-  .mini-vac {
-    height: 16px;
-    padding: 0 5px;
-    border-radius: 5px;
-    font-size: 9.5px;
-    line-height: 16px;
+  .p-score { width: 54px; text-align: right !important; color: #6ee7b7; }
+  .p-time { width: 78px; text-align: right !important; color: var(--fg-3); }
+
+  .insp-tags {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 6px;
+    border-top: 1px solid rgb(255 255 255 / 0.07);
+  }
+  .t-lbl {
+    font-size: 11px;
+    color: var(--fg-3);
+  }
+
+  .insp-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px 12px;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+    background: rgb(0 0 0 / 0.22);
+  }
+  .go-wide {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 72px 24px;
+    gap: 8px;
+  }
+  .orb {
+    width: 52px;
+    height: 52px;
+    border-radius: 17px;
+    display: grid;
+    place-items: center;
     color: #6ee7b7;
     background: rgb(16 185 129 / 0.16);
     border: 1px solid rgb(52 211 153 / 0.28);
-    flex: none;
   }
-  .t-game {
-    display: inline-block;
-    max-width: 150px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--fg-2);
-  }
-  .p-num.active { color: #6ee7b7; font-weight: 600; }
-  .col-map small { display: block; font-size: 10.5px; color: var(--fg-3); }
-  .t-tags { display: flex; flex-wrap: wrap; gap: 3px; max-width: 220px; }
-  .col-act { white-space: nowrap; text-align: right; }
-  .col-act .btn { height: 25px; padding: 0 10px; border-radius: 8px; margin-left: 4px; }
+  .empty-state h3 { margin: 6px 0 0; font-size: 15px; color: var(--fg); }
+  .empty-state p { margin: 0; font-size: 12.5px; color: var(--fg-3); }
 
-  /* 原有合集侧栏与主区样式 */
-  .side { width: 192px; flex: none; border-right: 1px solid var(--line-soft); padding: 16px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
-  .group { display: flex; flex-direction: column; gap: 2px; }
-  .gh { display: flex; align-items: center; justify-content: space-between; height: 26px; padding: 0 2px 0 8px; margin-bottom: 4px; }
-  .gh .icon-btn { width: 22px; height: 22px; }
-  .item { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px; border-radius: var(--r); color: var(--fg-2); cursor: pointer; outline: 1px dashed transparent; outline-offset: -1px; }
-  .item:hover { background: var(--hover); color: var(--fg); }
-  .item.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
-  .item.target { outline-color: var(--line-strong); }
-  .item.drop { outline: 1px solid var(--md-primary); background: var(--md-secondary-container); }
-  .item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item .n { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-3); }
-  .item .lic { display: grid; place-items: center; width: 16px; color: var(--fg-3); }
-  .item.on .lic { color: inherit; }
-  .item .group-icon { color: var(--md-primary); }
-  .group-menu { width: 23px; height: 24px; margin-right: -4px; }
-  .live { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
-  .live.offline { background: var(--fg-4); }
-  .inline { height: 32px; padding: 0 8px; font-size: 13px; }
-
-  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .coll-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px 8px; }
-  .name-line { display: flex; align-items: center; gap: 6px; }
-  .coll-title { margin: 0; font-size: 17px; font-weight: 650; }
-  .coll-tools { display: flex; gap: 6px; }
-
-  .pick { position: relative; display: inline-flex; align-items: center; flex: none; color: var(--fg-3); }
-  .pick select { appearance: none; height: 32px; max-width: 160px; padding: 0 28px 0 12px; border: 1px solid rgb(255 255 255 / 0.08); border-radius: 11px; background: color-mix(in srgb, var(--md-surface-container-high) 80%, transparent); color: var(--fg-2); font-size: 12px; cursor: pointer; }
-  .pick :global(svg) { position: absolute; right: 10px; pointer-events: none; }
-  .tonal { background: var(--md-secondary-container); border-color: transparent; color: var(--md-on-secondary-container); }
-  .grow { flex: 1; }
-  .auto { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--fg-2); white-space: nowrap; }
-
-  .add { padding: 4px 20px 12px; }
-  .add-line { display: flex; align-items: flex-start; gap: 8px; }
-  .address { flex: 1; min-width: 120px; padding: 7px 14px; height: 34px; border: 1px solid rgb(255 255 255 / 0.1); border-radius: 12px; background: color-mix(in srgb, var(--md-surface-container-high) 80%, transparent); }
-  textarea.address { height: auto; min-height: 76px; resize: vertical; }
-  .add-line .btn { height: 34px; padding: 0 14px; border-radius: 12px; }
-  .options, .link { color: var(--fg-3); font-size: 12px; height: 32px; }
-  .advanced { display: flex; gap: 14px; align-items: end; flex-wrap: wrap; margin-top: 10px; }
-  .advanced label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--fg-2); }
-  .advanced input { height: 30px; border-radius: 9px; padding: 0 10px; background: color-mix(in srgb, var(--md-surface-container-high) 80%, transparent); border: 0; }
-  .port { width: 80px; }
-  .form-error { margin: 8px 0 0; color: var(--danger); font-size: 12px; white-space: pre-line; }
-
-  .list { flex: 1; min-height: 0; overflow: auto; padding-bottom: 18px; }
-  .sec-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 7px; min-height: 38px; margin: 8px 20px 0; padding: 0 8px; border-bottom: 1px solid var(--line); background: var(--md-surface-container); border-radius: 8px 8px 0 0; }
-  .fold { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 7px; color: var(--fg-3); }
-  .fold span.closed { transform: rotate(-90deg); }
-  .sec-name { font-size: 13.5px; font-weight: 650; color: var(--fg); }
-  .sec-stat { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); }
-  .sec-ops { display: flex; gap: 2px; }
-  .zone-empty { grid-column: 1 / -1; padding: 22px 16px; border: 1.5px dashed var(--line-strong); border-radius: 14px; color: var(--fg-3); font-size: 12px; text-align: center; }
-  .zone-empty.pad { margin: 24px; }
-
-  .roster { margin-top: 6px; min-width: 0; }
-  .roster summary { display: flex; align-items: center; gap: 5px; min-height: 24px; padding: 0 3px; list-style: none; color: var(--fg-2); font-size: 12px; cursor: pointer; }
-  .roster summary::-webkit-details-marker { display: none; }
-  .roster-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .roster-arrow { margin-left: auto; }
-  .players { list-style: none; margin: 3px 0 0; padding: 4px 3px; max-height: 132px; overflow-y: auto; }
-  .players li { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 20px; }
-  .why { margin: 7px 0 0; font-size: 11px; color: var(--fg-3); }
-  .rename { width: 100%; height: 28px; padding: 0 6px; font-size: 13.5px; }
-
-  .hub-foot, .bulk {
-    padding: 8px 20px;
-    min-height: 38px;
+  .hub-foot {
+    padding: 7px 18px;
+    min-height: 34px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -2085,15 +2326,6 @@
     font-size: 11.5px;
     color: var(--fg-3);
     border-top: 1px solid var(--line-soft);
+    flex: none;
   }
-  .bulk { justify-content: flex-start; gap: 8px; background: color-mix(in srgb, var(--md-secondary-container) 50%, transparent); color: var(--fg-2); }
-  .danger-btn { color: var(--danger); }
-
-  .first { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 68px 32px; gap: 8px; }
-  .first-ic { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 20px; background: rgb(16 185 129 / 0.18); color: #6ee7b7; border: 1px solid rgb(52 211 153 / 0.3); }
-  .first h3 { font-size: 15.5px; font-weight: 600; color: var(--fg); margin: 8px 0 0; }
-  .sub-hint { margin: 0; font-size: 12.5px; color: var(--fg-3); max-width: 44ch; }
-
-  .drag-chip { position: fixed; z-index: 50; pointer-events: none; max-width: 360px; overflow: hidden; text-overflow: ellipsis; padding: 6px 12px; border-radius: 10px; background: var(--md-surface-container-high); border: 1px solid var(--island-line); color: var(--fg); font-size: 12px; white-space: nowrap; }
-  :global(html.dragging-servers), :global(html.dragging-servers *) { cursor: grabbing !important; }
 </style>

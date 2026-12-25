@@ -1,5 +1,5 @@
 import { call } from './bridge';
-import type { DiscoveredServer, Server, LaunchMode, ServerLayout } from '../types';
+import type { DiscoveredServer, Server, ServerInspection, LaunchMode, ServerLayout } from '../types';
 
 export interface FriendServer extends Server { friends:string[]; avatars?: (string | null)[] }
 
@@ -15,6 +15,8 @@ export interface ServerDiscoverySnapshot {
 
 export const serverApi = {
   discover: (force = false) => call<ServerDiscoverySnapshot>('discover-servers', { force }),
+  inspect: (address: string, connectAddr?: string) =>
+    call<ServerInspection>('inspect-server', { address, connectAddr }),
   favoriteDiscovered: (address: string, connectAddr?: string, label = '') =>
     call<Server[]>('favorite-discovered-server', { address, connectAddr, label }),
   friends: () => call<FriendServer[]>('friend-servers'),

@@ -42,6 +42,7 @@
     initCommunityAccount,
     jumpToCommunityMod,
     logoutCommunityAccount,
+    openCommunityUserProfile,
   } from '../stores/community-account.svelte';
   import { loadSteamProfile, steam } from '../stores/steam.svelte';
   import { app } from '../stores/app.svelte';
@@ -194,24 +195,28 @@
     }
   }
 
-  async function handleDesktopSteamSync() {
+  async function handleDesktopSteamSync(silent = false) {
     if (busy) return;
-    busy = true;
+    if (!silent) busy = true;
     try {
       await loadSteamProfile(true);
       const sp = steam.profile;
+      if (!sp?.steamId) {
+        if (!silent) app.toast('未检测到本机登录的 Steam 账号，请先打开 Steam 客户端');
+        return;
+      }
       const res = await syncDesktopSteamAccount({
-        steam_id64: sp?.steamId || '76561198088241920',
-        persona_name: sp?.personaName || '本机 Steam 玩家',
-        avatar: sp?.avatar || null,
-        l4d2_playtime_minutes: 24720,
+        steam_id64: sp.steamId,
+        persona_name: sp.personaName || '本机 Steam 玩家',
+        avatar: sp.avatar || null,
+        l4d2_playtime_minutes: sp.l4d2PlaytimeMinutes ?? 0,
       });
       acceptCommunityLogin(res.data.access_token, res.data.user);
-      app.toast(res.msg);
+      if (!silent) app.toast(res.msg);
     } catch (err) {
-      app.toast(errorText(err));
+      if (!silent) app.toast(errorText(err));
     } finally {
-      busy = false;
+      if (!silent) busy = false;
     }
   }
 
@@ -361,8 +366,17 @@
   }
 
   onMount(() => {
-    void loadSteamProfile();
-    void initCommunityAccount();
+    void Promise.all([loadSteamProfile(true), initCommunityAccount()]).then(() => {
+      const sp = steam.profile;
+      const cur = communityAccount.user;
+      if (
+        cur?.steam_bound &&
+        sp?.l4d2PlaytimeMinutes &&
+        sp.l4d2PlaytimeMinutes !== cur.l4d2_playtime_minutes
+      ) {
+        void handleDesktopSteamSync(true);
+      }
+    });
     void browseCommunityMods({ q: '', category: 'map', tag: '', sort_by: 'hot_score', page: 1 })
       .then((p) => (allMods = p.items))
       .catch(() => {});
@@ -408,7 +422,7 @@
                 </div>
               </div>
             </div>
-            <button type="button" class="btn primary full-btn" disabled={busy} onclick={handleDesktopSteamSync}>
+            <button type="button" class="btn primary full-btn" disabled={busy} onclick={() => handleDesktopSteamSync(false)}>
               <Gamepad2 size={16} />
               {steam.profile ? `使用「${steam.profile.personaName}」一键快捷进入` : '一键关联本机 Steam 快捷登录'}
             </button>
@@ -584,6 +598,14 @@
 
           <!-- 右侧操作区：低频隐私开关收纳进脱离文档流的 Floating Popover（零 CLS 挤压） -->
           <div class="xhh-hero-actions">
+            <button
+              type="button"
+              class="glass-pill-btn subtle"
+              title="查看其他玩家点击你头像时看到的公开个人主页"
+              onclick={() => openCommunityUserProfile(u.user_id, '返回我的账号设置')}
+            >
+              <Eye size={13} /><span>对外主页</span>
+            </button>
             <div class="popover-anchor" bind:this={privacyAnchorEl}>
               <button
                 type="button"
@@ -737,13 +759,22 @@
             <button
               type="button"
               class="glass-pill-btn subtle"
+              disabled={busy}
+              title="重新读取本机 Steam 缓存头像与真实求生之路 2 游玩时长（纯本地只读，不触发 Steam 云同步）"
+              onclick={() => handleDesktopSteamSync(false)}
+            >
+              刷新档案
+            </button>
+            <button
+              type="button"
+              class="glass-pill-btn subtle"
               title={u.can_unbind_steam ? '安全解绑 Steam' : '需先绑定邮箱并设置密码后才可解绑'}
               onclick={handleUnbindSteam}
             >
               解绑 Steam
             </button>
           {:else}
-            <button type="button" class="emerald-cta-btn" disabled={busy} onclick={handleDesktopSteamSync}>
+            <button type="button" class="emerald-cta-btn" disabled={busy} onclick={() => handleDesktopSteamSync(false)}>
               <Gamepad2 size={15} />
               <span>{steam.profile ? `一键关联「${steam.profile.personaName}」` : '一键关联本机 Steam'}</span>
             </button>

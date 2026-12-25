@@ -2,11 +2,12 @@ import { GameDig } from 'gamedig';
 import { parseServerAddress } from './address.mjs';
 
 const modes = { coop: '战役', realism: '写实', versus: '对抗', survival: '生存', scavenge: '清道夫' };
+const difficulties = { easy: '简单', normal: '普通', hard: '高级', impossible: '专家' };
 const clean = (value, max = 256) => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, max) : '';
 const count = value => Number.isInteger(value) && value >= 0 ? value : null;
 
 export function emptyObservation() {
-  return { name: '', gameDesc: '', map: '', mode: '未知', modeId: '', players: null, maxPlayers: null, bots: null, ping: null, playerList: null,
+  return { name: '', gameDesc: '', difficulty: '', map: '', mode: '未知', modeId: '', players: null, maxPlayers: null, bots: null, ping: null, playerList: null,
     tags: [], vac: null, password: null, status: 'unqueried', checkedAt: null, lastSeen: null, error: '', connectAddr: null };
 }
 
@@ -21,6 +22,8 @@ export async function queryServer(entry, options = {}) {
     if (result.raw.appId !== 550) return { ...base, status: 'wrong-game', checkedAt, error: `响应的游戏 AppID 为 ${result.raw.appId ?? '未知'}，请确认 L4D2 查询端口。` };
     const tags = (result.raw.tags ?? []).filter(x => typeof x === 'string').slice(0, 64).map(x => clean(x, 80));
     const modeId = clean(result.raw.rules?.mp_gamemode, 40) || tags.find(x => modes[x]) || '';
+    const rawDiff = clean(result.raw.rules?.z_difficulty, 32).toLowerCase();
+    const difficulty = difficulties[rawDiff] ?? '';
     // GameDig converts the EDF game port into connect. Only take its validated port;
     // the destination host remains the user's configured host.
     const reported = parseServerAddress(result.connect);
@@ -31,7 +34,7 @@ export async function queryServer(entry, options = {}) {
       name: clean(p.name), seconds: Number.isFinite(p.time) ? Math.max(0, p.time) : 0,
       score: Number.isFinite(p.score) ? p.score : 0,
     })) : result.numplayers === 0 ? [] : null;
-    return { ...base, status: 'online', checkedAt, lastSeen: checkedAt, name: clean(result.name), gameDesc: clean(result.raw.game, 80), map: clean(result.map, 128),
+    return { ...base, status: 'online', checkedAt, lastSeen: checkedAt, name: clean(result.name), gameDesc: clean(result.raw.game, 80), difficulty, map: clean(result.map, 128),
       mode: modes[modeId] ?? (modeId ? '自定义' : '未知'), modeId,
       players: count(result.numplayers), maxPlayers: count(result.maxplayers), bots: count(result.raw.numbots),
       playerList,
