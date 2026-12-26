@@ -44,6 +44,7 @@
     browseCommunityMods,
     fetchCommunityModDetail,
     fetchModComments,
+    fetchModDownloadPlan,
     postModComment,
     requestDownloadTicket,
     toggleCommentLike,
@@ -480,7 +481,7 @@
     }
   }
 
-  /** 真正从生产服务器下载地图包到本地文件夹并自动导入启用至 Mod 库 */
+  /** 真正从生产服务器下载地图包（含自动递归展平的必装共享前置树）到本地文件夹并自动导入启用至 Mod 库 */
   async function downloadMapToFolder(modId: number, versionId?: number) {
     if (requestingModIds[modId]) return;
     const existing = communityTasksByMod[modId];
@@ -493,6 +494,41 @@
 
     requestingModIds[modId] = true;
     try {
+      const plan = await fetchModDownloadPlan(modId, versionId).catch(() => null);
+      let depQueuedCount = 0;
+      let externalDepTitles: string[] = [];
+
+      if (desktop && plan?.required_dependencies?.length) {
+        for (const dep of plan.required_dependencies) {
+          if (dep.dep_mod_id && dep.dep_mod_id !== modId) {
+            const depTask = communityTasksByMod[dep.dep_mod_id];
+            if (depTask && ['queued', 'running', 'verifying', 'done'].includes(depTask.state)) continue;
+            try {
+              const depTicket = await requestDownloadTicket(dep.dep_mod_id, {
+                versionId: dep.latest_version_id ?? undefined,
+                benchmark: false,
+              });
+              const depVer = depTicket.version_name ? ` ${depTicket.version_name}` : '';
+              await api.communityDownload({
+                id: String(dep.dep_mod_id),
+                title: `[必装前置] 《${dep.dep_title}》${depVer}`,
+                mapTitle: dep.dep_title,
+                downloadUrl: depTicket.download_url,
+                fileName: depTicket.file_name,
+                expectedSize: depTicket.file_size_bytes,
+                sha256: depTicket.sha256 || '',
+                pageUrl: `https://matchamods.com/maps/${dep.dep_mod_id}`,
+              });
+              depQueuedCount += 1;
+            } catch {
+              externalDepTitles.push(dep.dep_title);
+            }
+          } else if (!dep.dep_mod_id && dep.dep_title) {
+            externalDepTitles.push(dep.dep_title);
+          }
+        }
+      }
+
       const ticket = await requestDownloadTicket(modId, { versionId, benchmark: false });
       if (!desktop) {
         window.open(ticket.download_url, '_blank', 'noopener');
@@ -517,7 +553,9 @@
         listHit.valid_download_count += 1;
       }
       app.downloadsOpen = true;
-      app.toast(`已开始下载《${titleZh}》，文件将落盘保存并自动导入 Mod 库`);
+      const depMsg = depQueuedCount > 0 ? `（已自动连带队列 ${depQueuedCount} 个必装前置包）` : '';
+      const extMsg = externalDepTitles.length > 0 ? `；注意还需创意工坊订阅前置：${externalDepTitles.join('、')}` : '';
+      app.toast(`已开始下载《${titleZh}》${depMsg}，支持分片断点续传并自动导入 Mod 库${extMsg}`);
     } catch (e) {
       app.toast(errorText(e));
     } finally {

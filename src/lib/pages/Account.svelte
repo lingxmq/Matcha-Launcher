@@ -41,11 +41,14 @@
   } from '../api/community';
   import {
     acceptCommunityLogin,
+    beginDesktopSteamOpenId,
+    cancelDesktopSteamOpenId,
     communityAccount,
     initCommunityAccount,
     jumpToCommunityMod,
     logoutCommunityAccount,
     openCommunityUserProfile,
+    reopenPendingSteamOpenId,
     syncCommunityUserCache,
   } from '../stores/community-account.svelte';
   import { loadSteamProfile, steam } from '../stores/steam.svelte';
@@ -201,6 +204,23 @@
       setRememberedEmail(email.trim());
       app.toast(res.msg);
       switchAuthView('login');
+    } catch (err) {
+      app.toast(errorText(err));
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleOfficialSteamOpenId(mode: 'login' | 'bind', copyLinkOnly = false) {
+    if (busy) return;
+    busy = true;
+    try {
+      const authUrl = await beginDesktopSteamOpenId(mode, !copyLinkOnly);
+      if (copyLinkOnly && authUrl) {
+        app.copyText(authUrl, '已复制 Steam 官方授权链接，粘贴到任意已登录 Steam 的浏览器完成确认即可自动登录');
+      } else {
+        app.toast('已在内置浏览器打开 Steam 官方验签页，点击登录确认后将自动返回');
+      }
     } catch (err) {
       app.toast(errorText(err));
     } finally {
@@ -431,14 +451,44 @@
                   {/if}
                 </div>
                 <div class="ls-sub">
-                  {steam.profile ? '自动同步本机缓存头像 · 默认仅展示自定义昵称保护隐私' : '免填密码一键创建 Lv.1 认证玩家档案'}
+                  {steam.profile ? '通过 Steam 官方 OpenID 验签防顶号 · 默认仅展示自定义昵称保护隐私' : 'Steam 官方安全授权 · 满 2 小时求生时长自动晋升 Lv.1 认证玩家'}
                 </div>
               </div>
             </div>
-            <button type="button" class="btn primary full-btn" disabled={busy} onclick={() => handleDesktopSteamSync(false)}>
-              <Gamepad2 size={16} />
-              {steam.profile ? `使用「${steam.profile.personaName}」一键快捷进入` : '一键关联本机 Steam 快捷登录'}
-            </button>
+            {#if communityAccount.steamAuthPending}
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div class="muted" style="color:#6ee7b7;font-weight:500;">
+                  正在等待浏览器完成 Steam 官方安全确认…（确认后客户端会自动登录）
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn sm primary" onclick={reopenPendingSteamOpenId}>
+                    <ExternalLink size={13} />切回内置验证页
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    onclick={() =>
+                      app.copyText(
+                        communityAccount.steamAuthPending!.authorizeUrl,
+                        '已复制授权链接，粘贴到外部浏览器确认即可自动登录',
+                      )}
+                  >
+                    <Copy size={13} />复制链接用系统浏览器打开
+                  </button>
+                  <button type="button" class="btn sm ghost" onclick={cancelDesktopSteamOpenId}>取消</button>
+                </div>
+              </div>
+            {:else}
+              <button type="button" class="btn primary full-btn" disabled={busy} onclick={() => handleOfficialSteamOpenId('login', false)}>
+                <Gamepad2 size={16} />
+                {steam.profile ? `通过 Steam 官方验签登录（${steam.profile.personaName}）` : '通过 Steam 官方安全授权登录'}
+              </button>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;">
+                <button type="button" class="corner-link" disabled={busy} onclick={() => handleOfficialSteamOpenId('login', true)}>
+                  外部浏览器已登录 Steam？复制授权链接一键确认
+                </button>
+              </div>
+            {/if}
           </div>
 
           <div class="perks-row">
@@ -843,10 +893,17 @@
               解绑 Steam
             </button>
           {:else}
-            <button type="button" class="emerald-cta-btn" disabled={busy} onclick={() => handleDesktopSteamSync(false)}>
-              <Gamepad2 size={15} />
-              <span>{steam.profile ? `一键关联「${steam.profile.personaName}」` : '一键关联本机 Steam'}</span>
-            </button>
+            {#if communityAccount.steamAuthPending?.mode === 'bind'}
+              <button type="button" class="glass-pill-btn" onclick={reopenPendingSteamOpenId}>
+                <ExternalLink size={13} />等待 Steam 验签中…
+              </button>
+              <button type="button" class="glass-pill-btn subtle" onclick={cancelDesktopSteamOpenId}>取消</button>
+            {:else}
+              <button type="button" class="emerald-cta-btn" disabled={busy} onclick={() => handleOfficialSteamOpenId('bind', false)}>
+                <Gamepad2 size={15} />
+                <span>{steam.profile ? `官方验签关联「${steam.profile.personaName}」` : 'Steam 官方验签关联'}</span>
+              </button>
+            {/if}
           {/if}
         </div>
       </section>

@@ -1,17 +1,20 @@
 // 地图社区个人账号与 B 站式单向互动通知状态（顶栏实时头像胶囊 + 右上角通知铃铛共享）
 import {
   communityApiBase,
+  fetchDesktopSteamOpenIdUrl,
   fetchMyProfile,
   fetchUnreadNotifications,
   getCachedCommunityUser,
   getCommunityToken,
   isAuthInvalidError,
+  pollDesktopSteamOpenId,
   setCachedCommunityUser,
   setCommunityToken,
   setRememberedEmail,
   type CommunityPrivateProfile,
   type CommunityUnreadSummary,
 } from '../api/community';
+import { browser } from '../browser/browser.svelte';
 import type { Route } from '../types';
 import { app } from './app.svelte';
 
@@ -36,6 +39,7 @@ export const communityAccount = $state<{
   viewingUser: { userId?: number; nickname?: string; returnRoute: Route; returnLabel: string } | null;
   notificationsOpen: boolean;
   unread: CommunityUnreadSummary;
+  steamAuthPending: { state: string; authorizeUrl: string; mode: 'login' | 'bind' } | null;
 }>({
   ready: Boolean(bootCachedUser),
   loading: false,
@@ -45,6 +49,7 @@ export const communityAccount = $state<{
   viewingUser: null,
   notificationsOpen: false,
   unread: { ...EMPTY_UNREAD },
+  steamAuthPending: null,
 });
 
 let initPromise: Promise<void> | null = null;
@@ -194,4 +199,64 @@ export function openCommunityUserByName(nickname: string, returnLabel = '返回�
 export function closeCommunityUserProfile() {
   const backRoute = communityAccount.viewingUser?.returnRoute ?? 'community';
   app.route = backRoute === 'user-profile' ? 'community' : backRoute;
+}
+
+let steamPollTimer: ReturnType<typeof setInterval> | null = null;
+
+export function cancelDesktopSteamOpenId() {
+  if (steamPollTimer) {
+    clearInterval(steamPollTimer);
+    steamPollTimer = null;
+  }
+  communityAccount.steamAuthPending = null;
+}
+
+export function reopenPendingSteamOpenId() {
+  const pending = communityAccount.steamAuthPending;
+  if (!pending) return;
+  browser.open(pending.authorizeUrl);
+  app.route = 'browser';
+}
+
+export async function beginDesktopSteamOpenId(mode: 'login' | 'bind' = 'login', openBuiltIn = true): Promise<string | null> {
+  cancelDesktopSteamOpenId();
+  const started = await fetchDesktopSteamOpenIdUrl(mode);
+  communityAccount.steamAuthPending = {
+    state: started.state,
+    authorizeUrl: started.authorize_url,
+    mode,
+  };
+  if (openBuiltIn) {
+    browser.open(started.authorize_url);
+    app.route = 'browser';
+  }
+  let ticks = 0;
+  steamPollTimer = setInterval(async () => {
+    const cur = communityAccount.steamAuthPending;
+    if (!cur || cur.state !== started.state) {
+      cancelDesktopSteamOpenId();
+      return;
+    }
+    ticks += 1;
+    if (ticks > 180) {
+      cancelDesktopSteamOpenId();
+      app.toast('Steam 官方授权等待超时，请重新发起');
+      return;
+    }
+    try {
+      const res = await pollDesktopSteamOpenId(started.state);
+      if (res.status === 'completed' && res.user) {
+        cancelDesktopSteamOpenId();
+        acceptCommunityLogin(res.access_token, res.user);
+        if (app.route === 'browser') app.route = 'account';
+        app.toast(mode === 'bind' ? 'Steam 官方安全绑定成功！' : 'Steam 官方安全验证已通过，欢迎回来！');
+      } else if (res.status === 'expired') {
+        cancelDesktopSteamOpenId();
+        app.toast('Steam 授权会话已过期，请重新点击授权');
+      }
+    } catch {
+      // ignore transient network jitter during polling
+    }
+  }, 2000);
+  return started.authorize_url;
 }

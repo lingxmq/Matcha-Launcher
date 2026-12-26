@@ -416,6 +416,40 @@ export interface DownloadTicket {
   counted_as_valid_download?: boolean;
 }
 
+export interface FlattenedDependencyNode {
+  dep_key: string;
+  dep_mod_id?: number | null;
+  dep_workshop_id?: string | null;
+  dep_title: string;
+  is_shared_lib: boolean;
+  latest_version_id?: number | null;
+  sha256?: string | null;
+  file_size_bytes: number;
+  note?: string | null;
+}
+
+export interface ModDownloadPlan {
+  mod_id: number;
+  title_zh: string;
+  hosting_type: string;
+  target_version: {
+    version_id: number;
+    version_name: string;
+    file_name: string;
+    file_size_bytes: number;
+    sha256?: string | null;
+    access_policy?: string;
+  };
+  required_dependencies: FlattenedDependencyNode[];
+  optional_addons: { id: number; dep_mod_id?: number | null; dep_workshop_id?: string | null; dep_title: string }[];
+}
+
+export async function fetchModDownloadPlan(modId: number, versionId?: number): Promise<ModDownloadPlan> {
+  const qs = versionId ? `?version_id=${encodeURIComponent(String(versionId))}` : '';
+  const { data } = await apiRequest<ModDownloadPlan>(`/api/v1/mods/${modId}/download-plan${qs}`);
+  return data;
+}
+
 export async function requestDownloadTicket(
   modId: number,
   options: { versionId?: number; benchmark?: boolean } = {},
@@ -467,6 +501,34 @@ export async function resetPasswordByEmail(payload: { email: string; code: strin
     body: payload,
     auth: false,
   });
+}
+
+export interface SteamOpenIdStartResponse {
+  authorize_url: string;
+  state: string;
+}
+
+export interface SteamOpenIdPollResult {
+  status: 'pending' | 'completed' | 'expired';
+  mode?: 'login' | 'bind';
+  access_token?: string;
+  user?: CommunityPrivateProfile;
+}
+
+export async function fetchDesktopSteamOpenIdUrl(mode: 'login' | 'bind' = 'login'): Promise<SteamOpenIdStartResponse> {
+  const path = mode === 'bind'
+    ? '/api/v1/auth/steam/bind-url?client_mode=desktop'
+    : '/api/v1/auth/steam/login-url?client_mode=desktop';
+  const { data } = await apiRequest<SteamOpenIdStartResponse>(path, { auth: mode === 'bind' });
+  return data;
+}
+
+export async function pollDesktopSteamOpenId(state: string): Promise<SteamOpenIdPollResult> {
+  const { data } = await apiRequest<SteamOpenIdPollResult>(
+    `/api/v1/auth/steam/poll?state=${encodeURIComponent(state)}`,
+    { auth: false },
+  );
+  return data;
 }
 
 export async function syncDesktopSteamAccount(payload: {

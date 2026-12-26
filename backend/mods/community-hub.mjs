@@ -60,6 +60,34 @@ async function probeRemoteRange(url, fetchImpl, signal) {
   return { supportsRange: false, totalBytes: 0 };
 }
 
+const RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
+const RANGE_CONCURRENCY = 4;
+
+async function loadResumeMeta(metaFile, partFile, totalBytes, expectedSha) {
+  try {
+    const [rawMeta, st] = await Promise.all([fs.readFile(metaFile, 'utf8'), regular(partFile)]);
+    if (!st || st.size !== totalBytes) return null;
+    const parsed = JSON.parse(rawMeta);
+    if (
+      !parsed ||
+      parsed.version !== 1 ||
+      parsed.totalBytes !== totalBytes ||
+      parsed.chunkSize !== RANGE_CHUNK_BYTES ||
+      !Array.isArray(parsed.completed)
+    ) {
+      return null;
+    }
+    if (expectedSha && parsed.sha256 && parsed.sha256 !== expectedSha) return null;
+    const chunkCount = Math.ceil(totalBytes / RANGE_CHUNK_BYTES);
+    const validCompleted = parsed.completed.filter(
+      idx => Number.isInteger(idx) && idx >= 0 && idx < chunkCount,
+    );
+    return new Set(validCompleted);
+  } catch {
+    return null;
+  }
+}
+
 export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchImpl = globalThis.fetch, importFiles }) {
   const { signal, progress, takeBytes, commit } = ctx;
   const modId = String(request.id || '').trim();
@@ -76,6 +104,7 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
   const fileName = sanitizeFileName(request.fileName, `hub_${modId}.zip`);
   const targetFile = path.join(folder, fileName);
   const partFile = `${targetFile}.part`;
+  const metaFile = `${targetFile}.part.json`;
   const expectedSha = typeof request.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(request.sha256)
     ? request.sha256.toLowerCase()
     : '';
@@ -90,18 +119,38 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
 
   const startedAt = Date.now();
   let finalBytes = existingStat?.size ?? 0;
+  let sessionBytes = 0;
 
   if (!alreadyValid) {
-    await fs.unlink(partFile).catch(() => {});
     const probe = await probeRemoteRange(request.downloadUrl, fetchImpl, signal);
     const totalBytes = probe.totalBytes || (Number(request.expectedSize) > 0 ? Number(request.expectedSize) : null);
-    const useParallelRange = probe.supportsRange && totalBytes && totalBytes >= 4 * 1024 * 1024;
-    const threadCount = useParallelRange ? 4 : 1;
+    const useParallelRange = Boolean(probe.supportsRange && totalBytes && totalBytes >= RANGE_CHUNK_BYTES);
 
-    progress({ title: request.title, dir: folder, done: 0, total: totalBytes });
+    let completedChunks = null;
+    if (useParallelRange && totalBytes) {
+      completedChunks = await loadResumeMeta(metaFile, partFile, totalBytes, expectedSha);
+    }
+    if (!completedChunks) {
+      await fs.unlink(partFile).catch(() => {});
+      await fs.unlink(metaFile).catch(() => {});
+      completedChunks = new Set();
+    }
 
-    const fh = await fs.open(partFile, 'w');
-    let downloaded = 0;
+    const chunkLengthOf = idx => {
+      const start = idx * RANGE_CHUNK_BYTES;
+      const end = Math.min(totalBytes - 1, start + RANGE_CHUNK_BYTES - 1);
+      return Math.max(0, end - start + 1);
+    };
+
+    let resumedBytes = 0;
+    if (useParallelRange && totalBytes && completedChunks.size > 0) {
+      for (const idx of completedChunks) resumedBytes += chunkLengthOf(idx);
+    }
+
+    let downloaded = resumedBytes;
+    progress({ title: request.title, dir: folder, done: downloaded, total: totalBytes });
+
+    const fh = await fs.open(partFile, completedChunks.size > 0 ? 'r+' : 'w');
     let lastReport = 0;
     const reportProgress = (force = false) => {
       const now = Date.now();
@@ -112,42 +161,88 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
         dir: folder,
         done: downloaded,
         total: totalBytes,
-        bytesPerSecond: Math.round(downloaded / elapsedSec),
+        bytesPerSecond: Math.round(sessionBytes / elapsedSec),
       }, force);
+    };
+
+    let metaWriteChain = Promise.resolve();
+    const persistResumeMeta = () => {
+      const payload = JSON.stringify({
+        version: 1,
+        totalBytes,
+        chunkSize: RANGE_CHUNK_BYTES,
+        sha256: expectedSha,
+        completed: [...completedChunks].sort((a, b) => a - b),
+      });
+      metaWriteChain = metaWriteChain.then(() => fs.writeFile(metaFile, payload, 'utf8')).catch(() => {});
+      return metaWriteChain;
     };
 
     try {
       if (useParallelRange && totalBytes) {
-        await fh.truncate(totalBytes);
-        const partSize = Math.ceil(totalBytes / threadCount);
+        if (completedChunks.size === 0) {
+          await fh.truncate(totalBytes);
+          await persistResumeMeta();
+        }
+        const totalChunks = Math.ceil(totalBytes / RANGE_CHUNK_BYTES);
+        const pendingChunks = [];
+        for (let i = 0; i < totalChunks; i++) {
+          if (!completedChunks.has(i)) pendingChunks.push(i);
+        }
+        let cursor = 0;
+        const workerCount = Math.min(RANGE_CONCURRENCY, pendingChunks.length);
         await Promise.all(
-          Array.from({ length: threadCount }, async (_, idx) => {
-            const start = idx * partSize;
-            const end = Math.min(totalBytes - 1, (idx + 1) * partSize - 1);
-            if (start > end) return;
-            const resp = await fetchImpl(request.downloadUrl, {
-              method: 'GET',
-              headers: { Range: `bytes=${start}-${end}` },
-              signal,
-            });
-            if (resp.status !== 206) {
-              await resp.body?.cancel();
-              fail('community_download_http', `服务器分段响应异常 (HTTP ${resp.status})，请重试。`);
-            }
-            let offset = start;
-            for await (const rawChunk of resp.body) {
-              signal.throwIfAborted();
-              const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-              let pos = 0;
-              while (pos < buf.length) {
-                const grant = takeBytes ? await takeBytes(buf.length - pos, signal) : buf.length - pos;
-                const slice = buf.subarray(pos, pos + grant);
-                await fh.write(slice, 0, slice.length, offset);
-                offset += slice.length;
-                pos += slice.length;
-                downloaded += slice.length;
-                reportProgress(false);
+          Array.from({ length: workerCount }, async () => {
+            while (cursor < pendingChunks.length) {
+              signal?.throwIfAborted();
+              const chunkIdx = pendingChunks[cursor++];
+              const start = chunkIdx * RANGE_CHUNK_BYTES;
+              const end = Math.min(totalBytes - 1, start + RANGE_CHUNK_BYTES - 1);
+              const expectedChunkLen = end - start + 1;
+              if (expectedChunkLen <= 0) continue;
+
+              const resp = await fetchImpl(request.downloadUrl, {
+                method: 'GET',
+                headers: { Range: `bytes=${start}-${end}` },
+                signal,
+              });
+              if (resp.status !== 206) {
+                await resp.body?.cancel();
+                fail('community_download_http', `服务器分段响应异常 (HTTP ${resp.status})，请重试。`);
               }
+              let offset = start;
+              let writtenInChunk = 0;
+              try {
+                for await (const rawChunk of resp.body) {
+                  signal?.throwIfAborted();
+                  const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+                  let pos = 0;
+                  while (pos < buf.length) {
+                    const remainingInSeg = expectedChunkLen - writtenInChunk;
+                    if (remainingInSeg <= 0) break;
+                    const want = Math.min(buf.length - pos, remainingInSeg);
+                    const grant = takeBytes ? await takeBytes(want, signal) : want;
+                    const slice = buf.subarray(pos, pos + grant);
+                    await fh.write(slice, 0, slice.length, offset);
+                    offset += slice.length;
+                    pos += slice.length;
+                    writtenInChunk += slice.length;
+                    downloaded += slice.length;
+                    sessionBytes += slice.length;
+                    reportProgress(false);
+                  }
+                }
+              } catch (chunkErr) {
+                // Roll back in-memory progress for incomplete chunk so UI stays accurate; completed chunks remain persisted
+                downloaded -= writtenInChunk;
+                throw chunkErr;
+              }
+              if (writtenInChunk !== expectedChunkLen) {
+                downloaded -= writtenInChunk;
+                fail('community_download_truncated', '分段数据传输中断，点击重试即可从断点继续。');
+              }
+              completedChunks.add(chunkIdx);
+              await persistResumeMeta();
             }
           }),
         );
@@ -159,7 +254,7 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
         }
         let offset = 0;
         for await (const rawChunk of resp.body) {
-          signal.throwIfAborted();
+          signal?.throwIfAborted();
           const buf = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
           let pos = 0;
           while (pos < buf.length) {
@@ -169,17 +264,26 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
             offset += slice.length;
             pos += slice.length;
             downloaded += slice.length;
+            sessionBytes += slice.length;
             reportProgress(false);
           }
         }
       }
+      await metaWriteChain;
       await fh.sync();
     } catch (err) {
+      await metaWriteChain.catch(() => {});
+      await fh.sync().catch(() => {});
       await fh.close().catch(() => {});
-      await fs.unlink(partFile).catch(() => {});
+      // Keep .part + .part.json intact for Range downloads so retry/restart resumes from completed 4 MiB chunks!
+      if (!useParallelRange) {
+        await fs.unlink(partFile).catch(() => {});
+        await fs.unlink(metaFile).catch(() => {});
+      }
       throw err;
     }
     await fh.close();
+    await fs.unlink(metaFile).catch(() => {});
     await fs.unlink(targetFile).catch(() => {});
     await fs.rename(partFile, targetFile);
     finalBytes = downloaded;
@@ -188,7 +292,7 @@ export async function downloadCommunityMod(request, ctx, { downloadRoot, fetchIm
   const stat = await regular(targetFile);
   finalBytes = stat.size;
   const elapsedSec = Math.max(0.05, (Date.now() - startedAt) / 1000);
-  const avgBps = alreadyValid ? 0 : Math.round(finalBytes / elapsedSec);
+  const avgBps = alreadyValid ? 0 : Math.round((sessionBytes || finalBytes) / elapsedSec);
 
   progress({
     state: 'verifying',
