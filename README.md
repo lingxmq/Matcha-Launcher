@@ -2,10 +2,11 @@
   <img src="docs/showcase/matcha.svg" width="100%" alt="Matcha · 求生之路 2 启动器">
 </p>
 
-<p align="center"><strong>给战役和对抗各留一套 Mod。今晚玩哪种，就选哪套开局。</strong></p>
+<p align="center"><strong>Matcha 社区版 · 三方战役地图高速直连、20,000+ 服务器极速浏览器与 VPK/DLL 模组启动器</strong></p>
 <p align="center">
-  <a href="https://github.com/RagDollOvO/Matcha-Launcher/releases/latest"><strong>↓ 下载 Windows x64 正式包</strong></a>
-  &nbsp; · &nbsp; <a href="docs/platform/MATCHA_DESKTOP_UPDATE.md">1.0.3 更新说明</a>
+  <a href="https://dl.matchamods.com/releases/Matcha_1.0.4_x64-setup.exe"><strong>↓ 下载 Windows x64 社区版 v1.0.4 安装包（国内免代理直连）</strong></a>
+  &nbsp; · &nbsp; <a href="http://matchamods.com">官方网站 matchamods.com</a>
+  &nbsp; · &nbsp; <a href="CLAUDE.md">UI 与前端协作指南</a>
   &nbsp; · &nbsp; <a href="docs/platform/MATCHA_DESKTOP.md">使用手册</a>
 </p>
 
