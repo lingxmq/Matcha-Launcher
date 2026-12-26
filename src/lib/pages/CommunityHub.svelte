@@ -758,8 +758,8 @@
                 </div>
                 <span class="bili-up-sub">
                   {detail.is_claimed
-                    ? '地图原作者本人直传 · 点击查看创作者空间'
-                    : `实包整理上传 · 原作者 ${detail.author_name ?? '社区创作者'}`}
+                    ? '点击查看 TA 的个人主页'
+                    : `实包整理分享 · 原作者 ${detail.author_name ?? '地图作者'}`}
                 </span>
               </div>
               <span class="bili-up-go">

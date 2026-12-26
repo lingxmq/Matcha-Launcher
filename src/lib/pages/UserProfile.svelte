@@ -133,9 +133,9 @@
               <span class="emerald-status-pill mono">
                 <i class="breathe-dot"></i>Lv.{space.trust_level} {space.trust_level >= 1 ? '认证玩家' : '社区玩家'}
               </span>
-              {#if space.is_verified_creator || space.stats.uploaded_count > 0}
+              {#if space.stats.uploaded_count > 0}
                 <span class="creator-pill">
-                  <Upload size={11} />{space.is_verified_creator ? 'UP主 · 认证创作者' : 'UP主 · 地图贡献者'}
+                  <Upload size={11} />地图分享者
                 </span>
               {/if}
               {#if space.steam_verified_badge}

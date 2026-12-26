@@ -410,7 +410,7 @@
         <section class="glass-island steam-hero-card">
           <i class="beam-track" aria-hidden="true"></i>
           <span class="pill-kicker"><Sparkles size={13} />Matcha 地图社区通行证</span>
-          <h1>一个账号，同步你的开黑图单、排雷口碑与创作者主页</h1>
+          <h1>一个账号，同步你的收藏地图、开黑图单与排雷评价</h1>
           <p class="sub-desc">
             支持<strong>零手机号纯邮箱验证码注册</strong>，或直接一键读取启动器检测到的<strong>本机已登录 Steam 账号与真实头像</strong>快捷进入，所有对外展示信息均可独立开关隐藏。
           </p>
@@ -443,8 +443,8 @@
 
           <div class="perks-row">
             <div><ShieldCheck size={14} /><span>零手机号隐私保护</span></div>
-            <div><Star size={14} /><span>多端同步收藏与8位图单码</span></div>
-            <div><MessageSquare size={14} /><span>真实玩家防刷榜排雷权重</span></div>
+            <div><Star size={14} /><span>同步收藏与开黑图单</span></div>
+            <div><MessageSquare size={14} /><span>真实玩家通关排雷评价</span></div>
           </div>
         </section>
 
