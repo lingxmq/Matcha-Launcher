@@ -27,6 +27,7 @@ export interface ServerDiscoverProgressEvent {
 
 export const serverApi = {
   discover: (force = false) => call<ServerDiscoverySnapshot>('discover-servers', { force }),
+  probePings: (addresses: string[]) => call<DiscoveredServer[]>('probe-server-pings', { addresses }),
   inspect: (address: string, connectAddr?: string) =>
     call<ServerInspection>('inspect-server', { address, connectAddr }),
   favoriteDiscovered: (address: string, connectAddr?: string, label = '') =>

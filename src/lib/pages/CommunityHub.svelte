@@ -69,12 +69,17 @@
     ['valid_download_count', '最多玩家下载'],
   ];
 
+  const STANDARD_VERDICT_TAGS = ['神图', '水图', '坑图', 'cjb图'] as const;
+
   const CHIPS: [string, string][] = [
     ['', '全部'],
     ['zh', '自带汉化'],
     ['nodep', '零前置直装'],
+    ['神图', '神图'],
+    ['水图', '水图'],
+    ['坑图', '坑图'],
+    ['cjb图', 'cjb图'],
     ['硬核机关', '硬核机关'],
-    ['科幻废土', '科幻废土'],
     ['恐怖解谜', '恐怖解谜'],
     ['30分钟短图', '30分钟爽图'],
   ];
@@ -324,8 +329,49 @@
     }
   }
 
+  const mergedTagVotes = $derived.by(() => {
+    if (!detail) return [];
+    const raw = detail.tag_votes_detail ?? [];
+    const byTag = new Map(raw.map((tv) => [stripRawWindowsEmojiPrefix(tv.tag), tv]));
+    const out: { tag: string; count: number; voted: boolean; verdictKind: 'god' | 'water' | 'pit' | 'cjb' | null }[] = [];
+    const seen = new Set<string>();
+    const verdictMap: Record<string, 'god' | 'water' | 'pit' | 'cjb'> = {
+      神图: 'god',
+      水图: 'water',
+      坑图: 'pit',
+      cjb图: 'cjb',
+    };
+    for (const vt of STANDARD_VERDICT_TAGS) {
+      const hit = byTag.get(vt);
+      seen.add(vt);
+      out.push({
+        tag: vt,
+        count: hit?.count ?? 0,
+        voted: Boolean(hit?.voted),
+        verdictKind: verdictMap[vt],
+      });
+    }
+    for (const tv of raw) {
+      const clean = stripRawWindowsEmojiPrefix(tv.tag);
+      if (!clean || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push({
+        tag: tv.tag,
+        count: tv.count ?? 0,
+        voted: Boolean(tv.voted),
+        verdictKind: verdictMap[clean] ?? null,
+      });
+    }
+    return out;
+  });
+
   async function handleVoteTag(tag: string) {
     if (!detail) return;
+    if (!communityAccount.user) {
+      app.toast('请先点击右上角登录社区账号后再点亮地图印象');
+      app.route = 'account';
+      return;
+    }
     try {
       detail.tag_votes_detail = await voteModTag(detail.id, tag);
     } catch (e) {
@@ -854,7 +900,7 @@
         </div>
       </div>
 
-      <!-- 3 秒排雷标签投票（纯矢量 SF Symbols 风格，告别生硬 Windows Emoji） -->
+      <!-- 3 秒排雷标签投票（固定前置「神图 / 水图 / 坑图 / cjb图」四大直觉口碑印象 + 特色排雷标签） -->
       <section class="vote-card">
         <div class="ic-inline" style="margin-bottom:10px;">
           <Sparkles size={14} style="color:var(--md-primary);" />
@@ -862,8 +908,15 @@
           <span class="muted" style="margin-left:4px;">点一下标签帮其他玩家快速排雷</span>
         </div>
         <div class="vote-row">
-          {#each detail.tag_votes_detail as tv (tv.tag)}
-            <button type="button" class="vote-chip" class:voted={tv.voted} onclick={() => handleVoteTag(tv.tag)}>
+          {#each mergedTagVotes as tv, idx (`${idx}:${tv.tag}`)}
+            <button
+              type="button"
+              class="vote-chip"
+              class:voted={tv.voted}
+              class:verdict-god={tv.verdictKind === 'god'}
+              class:verdict-warn={tv.verdictKind === 'water' || tv.verdictKind === 'pit' || tv.verdictKind === 'cjb'}
+              onclick={() => handleVoteTag(tv.tag)}
+            >
               {#if tv.voted}
                 <Check size={12} strokeWidth={2.5} />
               {:else}
@@ -1703,6 +1756,25 @@
     background: rgb(255 255 255 / 0.08);
     border-color: rgb(255 255 255 / 0.18);
     transform: translateY(-1px);
+  }
+  .vote-chip.verdict-god {
+    border-color: rgb(52 211 153 / 0.28);
+  }
+  .vote-chip.verdict-god:hover {
+    border-color: rgb(52 211 153 / 0.58);
+    background: rgb(16 185 129 / 0.14);
+  }
+  .vote-chip.verdict-warn {
+    border-color: rgb(251 191 36 / 0.22);
+  }
+  .vote-chip.verdict-warn:hover {
+    border-color: rgb(251 191 36 / 0.5);
+    background: rgb(245 158 11 / 0.13);
+  }
+  .vote-chip.verdict-warn.voted {
+    background: rgb(245 158 11 / 0.22);
+    border-color: rgb(251 191 36 / 0.62);
+    color: #fef3c7;
   }
   .vote-chip.voted {
     background: color-mix(in srgb, var(--md-primary-container) 78%, transparent);

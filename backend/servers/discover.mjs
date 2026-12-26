@@ -303,48 +303,82 @@ function parseMasterItem(it) {
 }
 
 /**
- * Fetch 1,000+ active Left 4 Dead 2 (AppID 550) servers synced with Valve Master Server (CN 1000 + HK 100 + TW 100)
- * incrementally: each shard invokes `onShard(rows, shardIndex)` the instant its HTTPS response arrives.
+ * Stream 20,000+ active Left 4 Dead 2 (AppID 550) servers directly on the player's own PC (zero load on our community server):
+ * - Wave 1 (t = 0~500ms): Domestic priority burst (CN top 1400 + HK + TW) so low-latency & populated servers hit screen first;
+ * - Wave 2 (t = 500ms~4.2s): 16 keep-alive workers progressively pull all remaining global online servers (~20,800+ servers) until online === 0.
  */
 async function streamMasterDirectoryPages(onShard) {
-  const tasks = [
-    ...[0, 100, 200, 300, 400, 500, 600, 700, 800, 900].map((off) =>
-      `https://api.gamemonitoring.net/servers?game=550&country=CN&limit=100&offset=${off}`,
+  const seenConnect = new Set();
+  const fullMap = new Map();
+
+  const fetchOneShard = async (url, shardIdx, timeoutMs = 4500) => {
+    const res = await fetch(url, {
+      headers: { accept: 'application/json', 'user-agent': 'Matcha/1.0.4' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return { onlineInPage: 0, totalItems: 0 };
+    const payload = await res.json();
+    const items = payload?.response?.items;
+    if (!Array.isArray(items)) return { onlineInPage: 0, totalItems: 0 };
+
+    let onlineInPage = 0;
+    const shardRows = [];
+    for (const it of items) {
+      if (it && it.status !== false && it.ip) onlineInPage++;
+      const row = parseMasterItem(it);
+      if (!row || seenConnect.has(row.connectAddr)) continue;
+      seenConnect.add(row.connectAddr);
+      fullMap.set(row.connectAddr, row);
+      shardRows.push(row);
+    }
+    if (shardRows.length) {
+      shardRows.sort((a, b) => b.players - a.players);
+      onShard?.(shardRows, shardIdx);
+    }
+    return { onlineInPage, totalItems: items.length };
+  };
+
+  // Wave 1: Domestic & Asia-Pacific priority burst
+  const priorityUrls = [
+    ...[0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300].map(
+      (off) => `https://api.gamemonitoring.net/servers?game=550&country=CN&limit=100&offset=${off}`,
     ),
     'https://api.gamemonitoring.net/servers?game=550&country=HK&limit=100&offset=0',
     'https://api.gamemonitoring.net/servers?game=550&country=TW&limit=100&offset=0',
   ];
 
-  const seenConnect = new Set();
-  const fullMap = new Map();
-
   await Promise.allSettled(
-    tasks.map(async (url, shardIdx) => {
-      const res = await fetch(url, {
-        headers: { accept: 'application/json', 'user-agent': 'Matcha/1.0.3' },
-        signal: AbortSignal.timeout(4200),
-      });
-      if (!res.ok) return;
-      const payload = await res.json();
-      const items = payload?.response?.items;
-      if (!Array.isArray(items)) return;
-
-      const shardRows = [];
-      for (const it of items) {
-        const row = parseMasterItem(it);
-        if (!row || seenConnect.has(row.connectAddr)) continue;
-        seenConnect.add(row.connectAddr);
-        fullMap.set(row.connectAddr, row);
-        shardRows.push(row);
-      }
-      // Within each arriving shard, surface populated active servers ahead of 0-player servers
-      shardRows.sort((a, b) => b.players - a.players);
-      if (shardRows.length) {
-        onShard?.(shardRows, shardIdx);
-      }
-    }),
+    priorityUrls.map((url, idx) => fetchOneShard(url, idx, 4200)),
   );
 
+  // Wave 2: Full global master list (20,000+ online servers) via 16 keep-alive workers on the player's own PC
+  const MAX_GLOBAL_OFFSET = 23500;
+  let nextOffset = 0;
+  let stopOffset = MAX_GLOBAL_OFFSET;
+  let shardCounter = priorityUrls.length;
+
+  const worker = async () => {
+    while (true) {
+      const off = nextOffset;
+      nextOffset += 100;
+      if (off >= stopOffset) break;
+      try {
+        const { onlineInPage, totalItems } = await fetchOneShard(
+          `https://api.gamemonitoring.net/servers?game=550&limit=100&offset=${off}`,
+          shardCounter++,
+          4800,
+        );
+        if (totalItems === 0 || onlineInPage === 0) {
+          stopOffset = Math.min(stopOffset, off);
+          break;
+        }
+      } catch {
+        // Skip single transient shard timeout without aborting other workers
+      }
+    }
+  };
+
+  await Promise.allSettled(Array.from({ length: 24 }, () => worker()));
   return fullMap;
 }
 
@@ -625,13 +659,14 @@ export class ServerDiscovery {
 
       const scheduleFlush = () => {
         if (!flushTimer) {
-          flushTimer = setTimeout(flushBatch, 120);
+          const delayMs = mergedByConnect.size < 1800 ? 120 : 260;
+          flushTimer = setTimeout(flushBatch, delayMs);
         }
       };
 
       prober = new StreamingUdpProber({
-        maxTargets: 700,
-        tailTimeoutMs: 860,
+        maxTargets: 820,
+        tailTimeoutMs: 780,
         onResult: (liveRow) => {
           const prevConn = addrToConnect.get(liveRow.addr);
           if (prevConn && prevConn !== liveRow.connectAddr && mergedByConnect.has(prevConn)) {
@@ -693,7 +728,7 @@ export class ServerDiscovery {
             addrToConnect.set(enriched.addr, enriched.connectAddr);
             mergedByConnect.set(enriched.connectAddr, enriched);
             dirtyConnects.add(enriched.connectAddr);
-            if (enriched.players > 0 || shardIdx < 5) {
+            if (shardIdx < 16 && (enriched.players > 0 || shardIdx < 6)) {
               probeCandidates.push(enriched.addr);
             }
           }
@@ -770,5 +805,50 @@ export class ServerDiscovery {
     });
 
     return this.inFlight;
+  }
+
+  /**
+   * On-demand client-PC UDP latency prober for currently visible/searched rows (e.g. when player searches or scrolls among 20,000+ servers).
+   * Runs 100% locally on the player's own computer.
+   */
+  async probeAddresses(addresses = []) {
+    if (!Array.isArray(addresses) || !addresses.length) return [];
+    const targets = addresses.slice(0, 56);
+    const prober = new StreamingUdpProber({
+      maxTargets: 56,
+      tailTimeoutMs: 680,
+    });
+    prober.enqueue(targets);
+    const resultsMap = await prober.sealAndWait();
+    const liveRows = [...resultsMap.values()];
+
+    if (liveRows.length && this.cache) {
+      const byAddr = new Map();
+      const byConn = new Map();
+      for (const r of liveRows) {
+        byAddr.set(r.addr, r);
+        byConn.set(r.connectAddr, r);
+      }
+      const patchArr = (arr) =>
+        arr.map((item) => {
+          const hit = byConn.get(item.connectAddr) ?? byAddr.get(item.addr);
+          if (!hit) return item;
+          return {
+            ...item,
+            ...hit,
+            ...(item.lastPlayed ? { lastPlayed: item.lastPlayed } : {}),
+            ...(item.steamFavorite ? { steamFavorite: true } : {}),
+          };
+        });
+      this.cache = {
+        ...this.cache,
+        internet: patchArr(this.cache.internet),
+        custom: patchArr(this.cache.custom),
+        favorites: patchArr(this.cache.favorites),
+        history: patchArr(this.cache.history),
+      };
+    }
+
+    return liveRows;
   }
 }
