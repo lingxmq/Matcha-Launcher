@@ -40,8 +40,23 @@ if (args.includes('--check')) {
 
 async function packageDesktop() {
   const nodeRoot = path.dirname(process.execPath);
-  const piRoot = process.env.BEACON_PI_PACKAGE ?? path.join(nodeRoot, 'node_modules/@earendil-works/pi-coding-agent');
+  const piCandidates = [
+    process.env.BEACON_PI_PACKAGE,
+    path.join(nodeRoot, 'node_modules/@earendil-works/pi-coding-agent'),
+    process.env.APPDATA && path.join(process.env.APPDATA, 'npm/node_modules/@earendil-works/pi-coding-agent'),
+  ].filter(Boolean);
+  let piRoot = piCandidates[0];
+  for (const cand of piCandidates) {
+    if (await fs.access(path.join(cand, 'package.json')).then(() => true, () => false)) {
+      piRoot = cand;
+      break;
+    }
+  }
   const pi = JSON.parse(await fs.readFile(path.join(piRoot, 'package.json'), 'utf8'));
+  const nodeLicense = await fs.access(path.join(nodeRoot, 'LICENSE')).then(
+    () => path.join(nodeRoot, 'LICENSE'),
+    () => path.join(project, 'docs/licenses/Node-LICENSE.txt'),
+  );
   const steamComponents = ['Steam++.exe', 'Steam++.exe.config', 'assemblies', 'dotnet', 'native', 'modules/Accelerator'];
   const steamSource = path.join(project, 'vendor/steampp', steampp.version);
   const licenses = [
@@ -63,7 +78,7 @@ async function packageDesktop() {
     ['runtime/node.exe', process.execPath],
     ['runtime/node_modules/@earendil-works/pi-coding-agent', piRoot],
     ...licenses.map(([source, dest]) => [dest, path.join(project, source)]),
-    ['licenses/Node-LICENSE.txt', path.join(nodeRoot, 'LICENSE')],
+    ['licenses/Node-LICENSE.txt', nodeLicense],
   ];
   // Check all copy roots before creating a new release folder.
   for (const source of [
@@ -90,7 +105,10 @@ async function packageDesktop() {
     JSON.stringify(
       {
         provider: 'matchamods',
-        endpoints: ['https://api.matchamods.com/api/v1/client/latest'],
+        endpoints: [
+          'https://api.matchamods.com/api/v1/client/latest',
+          'http://api.matchamods.com/api/v1/client/latest',
+        ],
         repository,
       },
       null,

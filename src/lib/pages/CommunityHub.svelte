@@ -24,7 +24,6 @@
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Star from '@lucide/svelte/icons/star';
   import Zap from '@lucide/svelte/icons/zap';
-  import Upload from '@lucide/svelte/icons/upload';
   import Link from '@lucide/svelte/icons/link';
   import ImageIcon from '@lucide/svelte/icons/image';
   import Tv from '@lucide/svelte/icons/tv';
@@ -133,11 +132,8 @@
   let highlightedCommentId = $state<number | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /* ---------- Sync Code / Upload / 8-Thread Range Speed Benchmark Modals ---------- */
-  let activeModal = $state<'sync_code' | 'upload' | 'speed_bench' | null>(null);
-  let syncCodeVal = $state('NN4K-2026');
-  let uploadTitle = $state('');
-  let uploadFileLabel = $state('');
+  /* ---------- 8-Thread Range Speed Benchmark Modal ---------- */
+  let activeModal = $state<'speed_bench' | null>(null);
 
   let requestingModIds = $state<Record<number, boolean>>({});
   let bench = $state({
@@ -1195,14 +1191,8 @@
           <button type="button" class="btn ghost" onclick={openCommunityDownloadsFolder} title="打开地图包本地下载保存文件夹">
             <FolderOpen size={14} />下载目录
           </button>
-          <button type="button" class="btn ghost" onclick={() => (activeModal = 'sync_code')}>
-            <Link size={14} />8 位开黑同步码
-          </button>
           <button type="button" class="btn ghost" onclick={() => (activeModal = 'speed_bench')}>
             <Zap size={14} />节点测速
-          </button>
-          <button type="button" class="btn ghost" onclick={() => (activeModal = 'upload')}>
-            <Upload size={14} />投稿地图
           </button>
         </div>
       </div>
@@ -1409,71 +1399,6 @@
         <button type="button" class="btn primary" disabled={bench.running} onclick={() => runProductionSpeedBench(bench.modId)}>
           {bench.running ? '测速运行中…' : '▶ 开始节点测速'}
         </button>
-      </div>
-    </div>
-  </div>
-{:else if activeModal === 'sync_code'}
-  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
-    <div class="modal-card">
-      <div class="m-head">
-        <h3 class="ic-inline"><Package size={16} style="color:var(--md-primary);" />开黑图单 8 位同步码</h3>
-        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
-      </div>
-      <p class="muted">队长分享 8 位同步码到群里，队友粘贴即可一键自动下载整套开黑地图至本地并启用。</p>
-      <div style="display:flex;gap:8px;margin:12px 0;">
-        <input bind:value={syncCodeVal} class="mono" style="flex:1;height:36px;" />
-        <button
-          type="button"
-          class="btn primary"
-          onclick={() => {
-            activeModal = null;
-            void downloadMapToFolder(204);
-          }}
-        >一键拉齐图单</button>
-      </div>
-    </div>
-  </div>
-{:else if activeModal === 'upload'}
-  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
-    <div class="modal-card">
-      <div class="m-head">
-        <h3 class="ic-inline"><Upload size={16} style="color:var(--md-primary);" />投稿三方战役地图</h3>
-        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:10px;">
-        <input bind:value={uploadTitle} placeholder="地图中文名称 *（如：地陨浩劫）" />
-        <input placeholder="创意工坊链接或外站编号（选填，自动防重复）" />
-        <input placeholder="B 站演示视频 BV 号（选填）" />
-        <label class="drop-zone">
-          <input
-            type="file"
-            accept=".vpk,.zip,.7z"
-            style="display:none;"
-            onchange={(e) => {
-              const f = e.currentTarget.files?.[0];
-              if (f) uploadFileLabel = `${f.name} (${mib(f.size)})`;
-            }}
-          />
-          <b>{uploadFileLabel ? `已选：${uploadFileLabel}` : '点击选择 .vpk / .zip / .7z 地图包'}</b>
-          <span class="muted">自动解包读取求生之路 2 原生选图封面与章节预览（上限 5 张，无需上传外部图片）</span>
-        </label>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
-          <button type="button" class="btn ghost" onclick={() => (activeModal = null)}>取消</button>
-          <button
-            type="button"
-            class="btn primary"
-            onclick={() => {
-              if (!uploadTitle.trim()) {
-                app.toast('请填写地图中文名称');
-                return;
-              }
-              app.toast(`《${uploadTitle}》已加入自动解析队列`);
-              uploadTitle = '';
-              uploadFileLabel = '';
-              activeModal = null;
-            }}
-          >提交地图</button>
-        </div>
       </div>
     </div>
   </div>
@@ -1992,7 +1917,6 @@
   .bar-row { display: flex; align-items: center; gap: 8px; font-size: 11px; }
   .bar-row .track { flex: 1; height: 7px; border-radius: 4px; background: var(--bg-3); overflow: hidden; }
   .bar-row .fill { height: 100%; background: var(--md-primary); transition: width 90ms linear; }
-  .drop-zone { display: flex; flex-direction: column; gap: 4px; padding: 16px; border: 1px dashed var(--line-strong); border-radius: 12px; text-align: center; cursor: pointer; }
 
   @media (max-width: 960px) {
     .hero-two-col, .bottom-two-col { grid-template-columns: 1fr; }

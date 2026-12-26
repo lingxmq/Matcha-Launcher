@@ -100,7 +100,7 @@ async function checkMatchamodsEndpoint(current, endpoint, httpFetch) {
   const url = `${endpoint}${sep}current_version=${encodeURIComponent(current)}&channel=stable`;
   const response = await httpFetch(url, {
     headers: { accept: 'application/json', 'user-agent': 'Matcha/' + current },
-    signal: AbortSignal.timeout(4500),
+    signal: AbortSignal.timeout(2800),
   });
   if (!response.ok) {
     await response.body?.cancel();
