@@ -132,11 +132,17 @@ function parseA2sInfoPacket(buf, host, queryPort, pingMs) {
   const name = cleanText(nameRes.value, 120) || `${host}:${gamePort}`;
   const map = cleanText(mapRes.value, 64);
   const gameDesc = cleanText(gameRes.value, 80) || 'Left 4 Dead 2';
-  const tags = tagsRaw
-    .split(',')
-    .map((t) => cleanText(t, 48))
-    .filter(Boolean)
-    .slice(0, 32);
+  const seenTags = new Set();
+  const tags = [];
+  for (const raw of tagsRaw.split(',')) {
+    const t = cleanText(raw, 48);
+    if (!t) continue;
+    const low = t.toLowerCase();
+    if (seenTags.has(low)) continue;
+    seenTags.add(low);
+    tags.push(t);
+    if (tags.length >= 32) break;
+  }
   const { mode, modeId } = classifyMode(tags, gameDesc, name);
 
   return {

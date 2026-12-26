@@ -209,16 +209,21 @@ export const LEGACY_PRESET_MAP: Record<string, string> = {
 const API_KEY = 'matcha.communityApiBase';
 const ORIGIN_STAMP_KEY = 'matcha.communityApiOriginStamp';
 const TOKEN_KEY = 'matcha.communityToken';
+const USER_CACHE_KEY = 'matcha.communityUserCache';
+const LAST_EMAIL_KEY = 'matcha.communityLastEmail';
 const PROD_COMMUNITY_API = 'http://api.matchamods.com';
 
 export const communityApiBase = () => {
   try {
     const saved = (localStorage.getItem(API_KEY) || '').trim().replace(/\/$/, '');
-    // 自动将旧版本地测速网关地址无缝切至香港正式生产网关
+    // 自动将旧版本地测速网关地址无缝切至香港正式生产网关（仅在从本地 5181 模拟服迁移时清理旧模拟 Token）
     if (!saved || (saved === 'http://127.0.0.1:5181' && localStorage.getItem('matcha.communityForceLocal') !== '1')) {
-      if (saved === 'http://127.0.0.1:5181') localStorage.removeItem(API_KEY);
-      if (localStorage.getItem(ORIGIN_STAMP_KEY) !== PROD_COMMUNITY_API) {
+      if (saved === 'http://127.0.0.1:5181') {
+        localStorage.removeItem(API_KEY);
         localStorage.removeItem(TOKEN_KEY);
+        localStorage.removeItem(USER_CACHE_KEY);
+      }
+      if (localStorage.getItem(ORIGIN_STAMP_KEY) !== PROD_COMMUNITY_API) {
         localStorage.setItem(ORIGIN_STAMP_KEY, PROD_COMMUNITY_API);
       }
       return PROD_COMMUNITY_API;
@@ -246,6 +251,49 @@ export const setCommunityToken = (token: string) => {
   }
 };
 
+export const getCachedCommunityUser = (): CommunityPrivateProfile | null => {
+  try {
+    const raw = localStorage.getItem(USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CommunityPrivateProfile;
+    return parsed && typeof parsed.user_id === 'number' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const setCachedCommunityUser = (user: CommunityPrivateProfile | null) => {
+  try {
+    if (user) localStorage.setItem(USER_CACHE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(USER_CACHE_KEY);
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+export const getRememberedEmail = (): string => {
+  try {
+    return localStorage.getItem(LAST_EMAIL_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const setRememberedEmail = (email: string) => {
+  try {
+    const clean = email.trim();
+    if (clean) localStorage.setItem(LAST_EMAIL_KEY, clean);
+  } catch {
+    // ignore
+  }
+};
+
+export function isAuthInvalidError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; code?: number };
+  return e.status === 401 || e.status === 403 || e.code === 401 || e.code === 403;
+}
+
 async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: unknown; auth?: boolean } = {},
@@ -260,11 +308,29 @@ async function apiRequest<T>(
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
-  if (!res.ok) throw new Error(`社区服务连接失败 (HTTP ${res.status})`);
-  const envelope = await res.json();
-  if (envelope.code !== 200) {
-    const err = new Error(envelope.msg || '请求失败') as Error & { code?: number };
-    err.code = envelope.code;
+
+  let envelope: { code?: number; msg?: string; detail?: unknown; data?: T } | null = null;
+  try {
+    envelope = await res.json();
+  } catch {
+    envelope = null;
+  }
+
+  if (!res.ok) {
+    const detailMsg =
+      (typeof envelope?.msg === 'string' && envelope.msg) ||
+      (typeof envelope?.detail === 'string' && envelope.detail) ||
+      `社区服务连接失败 (HTTP ${res.status})`;
+    const err = new Error(detailMsg) as Error & { status?: number; code?: number };
+    err.status = res.status;
+    err.code = typeof envelope?.code === 'number' ? envelope.code : res.status;
+    throw err;
+  }
+
+  if (!envelope || envelope.code !== 200) {
+    const err = new Error(envelope?.msg || '请求失败') as Error & { status?: number; code?: number };
+    err.status = res.status;
+    err.code = envelope?.code;
     throw err;
   }
   return { data: envelope.data as T, msg: envelope.msg || '操作成功' };

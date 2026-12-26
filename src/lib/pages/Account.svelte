@@ -18,6 +18,7 @@
   import Eye from '@lucide/svelte/icons/eye';
   import ThumbsUp from '@lucide/svelte/icons/thumbs-up';
   import UserRound from '@lucide/svelte/icons/user-round';
+  import ArrowLeft from '@lucide/svelte/icons/arrow-left';
   import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import Toggle from '../components/Toggle.svelte';
@@ -27,10 +28,12 @@
     AVATAR_PRESETS,
     bindSecurityEmail,
     browseCommunityMods,
+    getRememberedEmail,
     loginByEmail,
     registerByEmail,
     resetPasswordByEmail,
     sendEmailCode,
+    setRememberedEmail,
     syncDesktopSteamAccount,
     unbindSteamAccount,
     updateMyProfileAndPrivacy,
@@ -43,14 +46,15 @@
     jumpToCommunityMod,
     logoutCommunityAccount,
     openCommunityUserProfile,
+    syncCommunityUserCache,
   } from '../stores/community-account.svelte';
   import { loadSteamProfile, steam } from '../stores/steam.svelte';
   import { app } from '../stores/app.svelte';
   import { errorText } from '../api/bridge';
 
-  /* ---------- Auth Tabs & Form State ---------- */
-  let authTab = $state<'login' | 'register' | 'reset'>('register');
-  let email = $state('');
+  /* ---------- Auth View & Form State（默认仅展示登录页，注册与找回密码置于右下角按需进入） ---------- */
+  let authTab = $state<'login' | 'register' | 'reset'>('login');
+  let email = $state(getRememberedEmail());
   let password = $state('');
   let nickname = $state('');
   let code = $state('');
@@ -59,6 +63,13 @@
   let cooldown = $state(0);
   let busy = $state(false);
   let cooldownTimer: ReturnType<typeof setInterval> | null = null;
+
+  function switchAuthView(next: 'login' | 'register' | 'reset') {
+    authTab = next;
+    password = '';
+    code = '';
+    devCodeHint = '';
+  }
 
   /* ---------- Logged-in Profile State (LobeChat × VisionOS Liquid Glass + Floating Popover) ---------- */
   let contentTab = $state<'favorites' | 'collections' | 'comments'>('favorites');
@@ -146,10 +157,12 @@
         nickname: autoNick,
         avatar: registerAvatar,
       });
+      setRememberedEmail(email.trim());
       acceptCommunityLogin(res.data.access_token, res.data.user);
       devCodeHint = '';
       password = '';
       code = '';
+      authTab = 'login';
       app.toast(res.msg);
     } catch (err) {
       app.toast(errorText(err));
@@ -164,6 +177,7 @@
     busy = true;
     try {
       const res = await loginByEmail({ email: email.trim(), password });
+      setRememberedEmail(email.trim());
       acceptCommunityLogin(res.data.access_token, res.data.user);
       password = '';
       app.toast('欢迎回来！');
@@ -184,10 +198,9 @@
         code: code.trim(),
         new_password: password,
       });
+      setRememberedEmail(email.trim());
       app.toast(res.msg);
-      authTab = 'login';
-      code = '';
-      devCodeHint = '';
+      switchAuthView('login');
     } catch (err) {
       app.toast(errorText(err));
     } finally {
@@ -235,7 +248,7 @@
         nickname: editNickname.trim(),
         bio: editBio.trim(),
       });
-      communityAccount.user = res.data;
+      syncCommunityUserCache(res.data);
       editingProfile = false;
       app.toast('个人名片已更新');
     } catch (err) {
@@ -254,7 +267,7 @@
     busy = true;
     try {
       const res = await updateMyProfileAndPrivacy({ avatar: nextAvatar });
-      communityAccount.user = res.data;
+      syncCommunityUserCache(res.data);
       avatarModalOpen = false;
       app.toast('头像已更新');
     } catch (err) {
@@ -303,7 +316,7 @@
     if (!u) return;
     try {
       const res = await updateMyProfileAndPrivacy(patch);
-      communityAccount.user = res.data;
+      syncCommunityUserCache(res.data);
     } catch (err) {
       app.toast(errorText(err));
     }
@@ -319,7 +332,7 @@
         code: bindEmailCode.trim(),
         new_password: bindEmailPwd || undefined,
       });
-      communityAccount.user = res.data;
+      syncCommunityUserCache(res.data);
       bindEmailModalOpen = false;
       bindEmailCode = '';
       bindEmailPwd = '';
@@ -337,7 +350,7 @@
     busy = true;
     try {
       const res = await unbindSteamAccount();
-      communityAccount.user = res.data;
+      syncCommunityUserCache(res.data);
       app.toast(res.msg);
     } catch (err) {
       app.toast(errorText(err));
@@ -437,19 +450,70 @@
 
         <section class="glass-island email-auth-card">
           <i class="beam-track" aria-hidden="true"></i>
-          <div class="auth-tabs" role="tablist">
-            <button type="button" class:on={authTab === 'register'} onclick={() => (authTab = 'register')}>邮箱注册</button>
-            <button type="button" class:on={authTab === 'login'} onclick={() => (authTab = 'login')}>密码登录</button>
-            <button type="button" class:on={authTab === 'reset'} onclick={() => (authTab = 'reset')}>找回密码</button>
-          </div>
 
-          {#if authTab === 'register'}
+          {#if authTab === 'login'}
+            <div class="auth-view-head">
+              <h2>账号登录</h2>
+              <p class="muted">登录一次本机自动持久保持在线，下次打开无需重复输入密码</p>
+            </div>
+
+            <form class="auth-form login-main-form" onsubmit={handleLogin}>
+              <label class="field">
+                <span>邮箱账号</span>
+                <div class="input-icon">
+                  <Mail size={15} />
+                  <input
+                    type="email"
+                    autocomplete="username"
+                    bind:value={email}
+                    required
+                    placeholder="请输入邮箱账号"
+                  />
+                </div>
+              </label>
+
+              <label class="field">
+                <span>登录密码</span>
+                <div class="input-icon">
+                  <Lock size={15} />
+                  <input
+                    type="password"
+                    autocomplete="current-password"
+                    bind:value={password}
+                    required
+                    placeholder="请输入登录密码"
+                  />
+                </div>
+              </label>
+
+              <button type="submit" class="btn primary submit-btn" disabled={busy}>
+                {busy ? '正在登录…' : '登录'}
+              </button>
+
+              <div class="auth-bottom-bar">
+                <span class="keep-login-badge"><Check size={12} />自动保持登录</span>
+                <div class="auth-corner-links">
+                  <button type="button" class="corner-link" onclick={() => switchAuthView('reset')}>忘记密码</button>
+                  <span class="corner-sep" aria-hidden="true">·</span>
+                  <button type="button" class="corner-link primary-link" onclick={() => switchAuthView('register')}>注册账号</button>
+                </div>
+              </div>
+            </form>
+          {:else if authTab === 'register'}
+            <div class="auth-subpage-head">
+              <button type="button" class="back-login-btn" onclick={() => switchAuthView('login')}>
+                <ArrowLeft size={14} /><span>返回登录</span>
+              </button>
+              <h2>注册新账号</h2>
+              <p class="muted">支持常用邮箱验证码免手机号注册，创建完成后自动登录</p>
+            </div>
+
             <form class="auth-form" onsubmit={handleRegister}>
               <label class="field">
                 <span>邮箱地址</span>
                 <div class="input-icon">
                   <Mail size={15} />
-                  <input type="email" bind:value={email} required placeholder="请输入常用邮箱（无需手机号）" />
+                  <input type="email" autocomplete="email" bind:value={email} required placeholder="请输入常用邮箱（无需手机号）" />
                 </div>
               </label>
 
@@ -478,7 +542,7 @@
                 <span>设置密码</span>
                 <div class="input-icon">
                   <Lock size={15} />
-                  <input type="password" bind:value={password} required minlength="8" maxlength="64" placeholder="设置 8 位以上登录密码" />
+                  <input type="password" autocomplete="new-password" bind:value={password} required minlength="8" maxlength="64" placeholder="设置 8 位以上登录密码" />
                 </div>
               </label>
 
@@ -493,44 +557,37 @@
               <button type="submit" class="btn primary submit-btn" disabled={busy}>
                 {busy ? '正在创建账号…' : '立即注册'}
               </button>
-            </form>
-          {:else if authTab === 'login'}
-            <form class="auth-form" onsubmit={handleLogin}>
-              <label class="field">
-                <span>注册邮箱</span>
-                <div class="input-icon">
-                  <Mail size={15} />
-                  <input type="email" bind:value={email} required placeholder="输入已注册的邮箱地址" />
-                </div>
-              </label>
 
-              <label class="field">
-                <span>登录密码</span>
-                <div class="input-icon">
-                  <Lock size={15} />
-                  <input type="password" bind:value={password} required placeholder="输入登录密码" />
+              <div class="auth-bottom-bar end-only">
+                <div class="auth-corner-links">
+                  <span class="muted">已有账号？</span>
+                  <button type="button" class="corner-link primary-link" onclick={() => switchAuthView('login')}>去登录</button>
                 </div>
-              </label>
-
-              <button type="submit" class="btn primary submit-btn" disabled={busy}>
-                {busy ? '正在登录…' : '登录社区账号'}
-              </button>
-              <p class="muted" style="text-align:center;font-size:12px;margin:4px 0 0;">
-                还没有账号？<button type="button" class="link-btn" onclick={() => (authTab = 'register')}>去用邮箱免费注册</button>
-              </p>
+              </div>
             </form>
           {:else}
+            <div class="auth-subpage-head">
+              <button type="button" class="back-login-btn" onclick={() => switchAuthView('login')}>
+                <ArrowLeft size={14} /><span>返回登录</span>
+              </button>
+              <h2>找回密码</h2>
+              <p class="muted">验证账号绑定的邮箱后即可直接设置新密码</p>
+            </div>
+
             <form class="auth-form" onsubmit={handleResetPassword}>
               <label class="field">
-                <span>已绑定邮箱</span>
-                <input type="email" bind:value={email} required placeholder="输入账号绑定的邮箱" />
+                <span>绑定邮箱</span>
+                <div class="input-icon">
+                  <Mail size={15} />
+                  <input type="email" autocomplete="email" bind:value={email} required placeholder="输入账号绑定的邮箱" />
+                </div>
               </label>
               <label class="field">
                 <span>邮箱验证码</span>
                 <div class="code-row">
-                  <input bind:value={code} required maxlength="6" class="mono" placeholder="6 位验证码" />
+                  <input bind:value={code} required maxlength="6" class="mono" placeholder="输入 6 位验证码" />
                   <button type="button" class="btn" disabled={busy || cooldown > 0} onclick={() => handleSendCode(email, 'reset_password')}>
-                    {cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                    {cooldown > 0 ? `${cooldown}s 后重发` : '获取验证码'}
                   </button>
                 </div>
                 {#if devCodeHint}
@@ -542,9 +599,21 @@
               </label>
               <label class="field">
                 <span>设置新密码</span>
-                <input type="password" bind:value={password} required minlength="8" placeholder="输入至少 8 位新密码" />
+                <div class="input-icon">
+                  <Lock size={15} />
+                  <input type="password" autocomplete="new-password" bind:value={password} required minlength="8" placeholder="输入至少 8 位新密码" />
+                </div>
               </label>
-              <button type="submit" class="btn primary submit-btn" disabled={busy}>重置密码</button>
+              <button type="submit" class="btn primary submit-btn" disabled={busy}>
+                {busy ? '正在重置…' : '确认重置密码'}
+              </button>
+
+              <div class="auth-bottom-bar end-only">
+                <div class="auth-corner-links">
+                  <span class="muted">想起密码了？</span>
+                  <button type="button" class="corner-link primary-link" onclick={() => switchAuthView('login')}>返回登录</button>
+                </div>
+              </div>
             </form>
           {/if}
         </section>
@@ -1177,32 +1246,98 @@
   .perks-row div { display: inline-flex; align-items: center; gap: 5px; color: #6ee7b7; }
   .perks-row span { color: var(--fg-2); }
 
-  .auth-tabs {
-    display: flex;
-    gap: 4px;
-    padding: 4px;
-    border-radius: 13px;
-    background: rgb(0 0 0 / 0.24);
-    margin-bottom: 16px;
+  .auth-view-head {
+    margin-bottom: 18px;
   }
-  .auth-tabs button {
-    flex: 1;
-    height: 30px;
-    border-radius: 10px;
-    font-size: 13px;
+  .auth-view-head h2,
+  .auth-subpage-head h2 {
+    margin: 0 0 5px;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    color: #f0fdf4;
+  }
+  .auth-subpage-head {
+    margin-bottom: 15px;
+  }
+  .back-login-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 27px;
+    padding: 0 10px 0 7px;
+    margin-bottom: 10px;
+    border-radius: 99px;
+    font-size: 12px;
     color: var(--fg-2);
-    transition: all 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    background: rgb(255 255 255 / 0.06);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    transition: all 160ms ease;
   }
-  .auth-tabs button.on {
-    background: rgb(255 255 255 / 0.12);
-    color: #fff;
-    font-weight: 600;
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  .back-login-btn:hover {
+    color: #ecfdf5;
+    background: rgb(16 185 129 / 0.2);
+    border-color: rgb(52 211 153 / 0.4);
   }
   .auth-form {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 13px;
+    flex: 1;
+  }
+  .login-main-form {
+    justify-content: center;
+  }
+  .auth-bottom-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: auto;
+    padding-top: 12px;
+  }
+  .auth-bottom-bar.end-only {
+    justify-content: flex-end;
+    padding-top: 6px;
+  }
+  .keep-login-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--fg-3);
+  }
+  .keep-login-badge :global(svg) {
+    color: #34d399;
+  }
+  .auth-corner-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    margin-left: auto;
+  }
+  .corner-link {
+    font-size: 12.5px;
+    color: var(--fg-2);
+    padding: 2px 3px;
+    border-radius: 6px;
+    transition: color 150ms ease;
+  }
+  .corner-link:hover {
+    color: #fff;
+    text-decoration: underline;
+  }
+  .corner-link.primary-link {
+    color: #6ee7b7;
+    font-weight: 600;
+  }
+  .corner-link.primary-link:hover {
+    color: #a7f3d0;
+  }
+  .corner-sep {
+    color: rgb(255 255 255 / 0.25);
+    font-size: 12px;
+    user-select: none;
   }
   .opt-tag {
     font-style: normal;

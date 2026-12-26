@@ -20,7 +20,16 @@ export async function queryServer(entry, options = {}) {
       requestRulesRequired: false, socketTimeout: options.socketTimeout ?? 1500, attemptTimeout: options.attemptTimeout ?? 5000 });
     const checkedAt = new Date().toISOString();
     if (result.raw.appId !== 550) return { ...base, status: 'wrong-game', checkedAt, error: `响应的游戏 AppID 为 ${result.raw.appId ?? '未知'}，请确认 L4D2 查询端口。` };
-    const tags = (result.raw.tags ?? []).filter(x => typeof x === 'string').slice(0, 64).map(x => clean(x, 80));
+    const rawTags = (result.raw.tags ?? []).filter(x => typeof x === 'string').map(x => clean(x, 80)).filter(Boolean);
+    const seenTags = new Set();
+    const tags = [];
+    for (const t of rawTags) {
+      const low = t.toLowerCase();
+      if (seenTags.has(low)) continue;
+      seenTags.add(low);
+      tags.push(t);
+      if (tags.length >= 64) break;
+    }
     const modeId = clean(result.raw.rules?.mp_gamemode, 40) || tags.find(x => modes[x]) || '';
     const rawDiff = clean(result.raw.rules?.z_difficulty, 32).toLowerCase();
     const difficulty = difficulties[rawDiff] ?? '';

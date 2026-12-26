@@ -467,6 +467,32 @@
     return savedByAddr.get(addr) ?? savedByConnect.get(connectAddr);
   }
 
+  function dedupeTags(raw: string[] | undefined | null): string[] {
+    if (!raw?.length) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      const t = typeof item === 'string' ? item.trim() : '';
+      if (!t) continue;
+      const low = t.toLowerCase();
+      if (seen.has(low)) continue;
+      seen.add(low);
+      out.push(t);
+    }
+    return out;
+  }
+
+  function dedupeRows(rows: UnifiedRow[]): UnifiedRow[] {
+    const seen = new Set<string>();
+    const out: UnifiedRow[] = [];
+    for (const r of rows) {
+      if (seen.has(r.key)) continue;
+      seen.add(r.key);
+      out.push(r);
+    }
+    return out;
+  }
+
   function fromDiscovered(d: DiscoveredServer): UnifiedRow {
     const sv = findSavedAddr(d.addr, d.connectAddr);
     const camp = d.map ? campaignOf(d.map)?.name ?? '' : '';
@@ -485,7 +511,7 @@
       maxPlayers: d.maxPlayers ?? 0,
       bots: d.bots ?? 0,
       ping: d.ping,
-      tags: d.tags ?? [],
+      tags: dedupeTags(d.tags),
       vac: d.vac,
       password: d.password,
       responded: d.responded,
@@ -512,7 +538,7 @@
       maxPlayers: s.maxPlayers ?? 0,
       bots: s.bots ?? 0,
       ping: s.ping,
-      tags: s.tags ?? [],
+      tags: dedupeTags(s.tags),
       vac: !!s.vac,
       password: !!s.password,
       responded: live,
@@ -541,31 +567,33 @@
   const customGroup = $derived(group && !group.loose ? app.serverGroup(group.id) : undefined);
 
   const rawTabPool = $derived.by((): UnifiedRow[] => {
-    if (browserTab === 'internet') return (discovery?.internet ?? []).map(fromDiscovered);
-    if (browserTab === 'custom') return (discovery?.custom ?? []).map(fromDiscovered);
-    if (browserTab === 'favorites') return mergedFavorites;
-    if (browserTab === 'history') return (discovery?.history ?? []).map(fromDiscovered);
+    if (browserTab === 'internet') return dedupeRows((discovery?.internet ?? []).map(fromDiscovered));
+    if (browserTab === 'custom') return dedupeRows((discovery?.custom ?? []).map(fromDiscovered));
+    if (browserTab === 'favorites') return dedupeRows(mergedFavorites);
+    if (browserTab === 'history') return dedupeRows((discovery?.history ?? []).map(fromDiscovered));
     if (browserTab === 'friends') {
-      return friendRows.filter((f) => f.addr).map((f) => ({
-        key: `friend:${f.id}`,
-        addr: f.addr,
-        connectAddr: f.connectAddr ?? f.addr,
-        name: `${f.name}（好友：${f.friends.join('、')}）`,
-        gameDesc: f.gameDesc || `好友在玩 (${f.friends.length})`,
-        map: f.map || '',
-        campName: f.map ? campaignOf(f.map)?.name ?? '' : '',
-        mode: f.mode,
-        modeId: f.modeId,
-        players: f.players ?? f.friends.length,
-        maxPlayers: f.maxPlayers ?? 8,
-        bots: f.bots ?? 0,
-        ping: f.ping,
-        tags: f.tags ?? [],
-        vac: !!f.vac,
-        password: !!f.password,
-        responded: f.status === 'online' || f.players !== null,
-        starred: !!findSavedAddr(f.addr, f.connectAddr ?? f.addr)?.favorite,
-      }));
+      return dedupeRows(
+        friendRows.filter((f) => f.addr).map((f) => ({
+          key: `friend:${f.id}`,
+          addr: f.addr,
+          connectAddr: f.connectAddr ?? f.addr,
+          name: `${f.name}（好友：${f.friends.join('、')}）`,
+          gameDesc: f.gameDesc || `好友在玩 (${f.friends.length})`,
+          map: f.map || '',
+          campName: f.map ? campaignOf(f.map)?.name ?? '' : '',
+          mode: f.mode,
+          modeId: f.modeId,
+          players: f.players ?? f.friends.length,
+          maxPlayers: f.maxPlayers ?? 8,
+          bots: f.bots ?? 0,
+          ping: f.ping,
+          tags: dedupeTags(f.tags),
+          vac: !!f.vac,
+          password: !!f.password,
+          responded: f.status === 'online' || f.players !== null,
+          starred: !!findSavedAddr(f.addr, f.connectAddr ?? f.addr)?.favorite,
+        })),
+      );
     }
     // 我的合集
     const src = group
@@ -573,7 +601,7 @@
       : view === FAV
         ? app.servers.filter((s) => s.favorite)
         : app.servers;
-    return src.map(fromSavedServer);
+    return dedupeRows(src.map(fromSavedServer));
   });
 
   function matchRow(r: UnifiedRow): boolean {
@@ -1196,32 +1224,32 @@
           <thead>
             <tr>
               <th class="c-fav" aria-label="收藏"></th>
-              <th class="c-name">
-                <button type="button" class="th-sort" class:active={sortField === 'name'} onclick={() => toggleSort('name')}>
+              <th class="c-name sortable-th" onclick={() => toggleSort('name')}>
+                <button type="button" class="th-sort" class:active={sortField === 'name'}>
                   <span>服务器名称</span>
                   {#if sortField === 'name'}
                     {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
                   {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
                 </button>
               </th>
-              <th class="c-game">
-                <button type="button" class="th-sort" class:active={sortField === 'game'} onclick={() => toggleSort('game')}>
+              <th class="c-game sortable-th" onclick={() => toggleSort('game')}>
+                <button type="button" class="th-sort" class:active={sortField === 'game'}>
                   <span>游戏</span>
                   {#if sortField === 'game'}
                     {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
                   {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
                 </button>
               </th>
-              <th class="c-players">
-                <button type="button" class="th-sort" class:active={sortField === 'players'} onclick={() => toggleSort('players')}>
+              <th class="c-players sortable-th" onclick={() => toggleSort('players')}>
+                <button type="button" class="th-sort" class:active={sortField === 'players'}>
                   <span>玩家</span>
                   {#if sortField === 'players'}
                     {#if sortDir === 'desc'}<ArrowDown size={12} />{:else}<ArrowUp size={12} />{/if}
                   {:else}<ArrowUpDown size={11} class="dim-ic" />{/if}
                 </button>
               </th>
-              <th class="c-map">
-                <button type="button" class="th-sort" class:active={sortField === 'map'} onclick={() => toggleSort('map')}>
+              <th class="c-map sortable-th" onclick={() => toggleSort('map')}>
+                <button type="button" class="th-sort" class:active={sortField === 'map'}>
                   <span>地图</span>
                   {#if sortField === 'map'}
                     {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
@@ -1230,8 +1258,8 @@
               </th>
               <th class="c-tags">标签 (点击标签可过滤)</th>
               {#if browserTab === 'history'}
-                <th class="c-recent">
-                  <button type="button" class="th-sort" class:active={sortField === 'recent'} onclick={() => toggleSort('recent')}>
+                <th class="c-recent sortable-th" onclick={() => toggleSort('recent')}>
+                  <button type="button" class="th-sort" class:active={sortField === 'recent'}>
                     <span>上次游玩</span>
                     {#if sortField === 'recent'}
                       {#if sortDir === 'desc'}<ArrowDown size={12} />{:else}<ArrowUp size={12} />{/if}
@@ -1239,8 +1267,8 @@
                   </button>
                 </th>
               {/if}
-              <th class="c-ping">
-                <button type="button" class="th-sort" class:active={sortField === 'ping'} onclick={() => toggleSort('ping')}>
+              <th class="c-ping sortable-th" onclick={() => toggleSort('ping')}>
+                <button type="button" class="th-sort" class:active={sortField === 'ping'}>
                   <span>延迟</span>
                   {#if sortField === 'ping'}
                     {#if sortDir === 'asc'}<ArrowUp size={12} />{:else}<ArrowDown size={12} />{/if}
@@ -1334,7 +1362,7 @@
 
                 <td class="c-tags">
                   <div class="tags-wrap">
-                    {#each displayTags as t (t)}
+                    {#each displayTags as t, tidx (`${tidx}:${t}`)}
                       <button
                         type="button"
                         class="tchip mono"
@@ -1417,7 +1445,7 @@
       {@const curPing = info?.ping ?? row.ping}
       {@const curMap = info?.map || row.map}
       {@const curCamp = curMap ? campaignOf(curMap)?.name ?? '' : ''}
-      {@const curTags = info?.tags?.length ? info.tags : row.tags}
+      {@const curTags = dedupeTags(info?.tags?.length ? info.tags : row.tags)}
       {@const tone = pingTone(curPing, live)}
       {@const copyMode = app.launchState === 'running' || ((info?.vac ?? row.vac) && app.insecureLaunch) || !live}
       <aside class="inspector-drawer" aria-label="服务器与在线玩家实时详情">
@@ -1537,7 +1565,7 @@
             <div class="insp-tags">
               <div class="t-lbl">服务器原生标签 (点击过滤同类服)</div>
               <div class="tags-wrap">
-                {#each curTags as t (t)}
+                {#each curTags as t, tidx (`${tidx}:${t}`)}
                   <button type="button" class="tchip mono" onclick={() => toggleTagChip(t)}>{t}</button>
                 {/each}
               </div>
@@ -1978,21 +2006,29 @@
     white-space: nowrap;
     user-select: none;
   }
+  .sortable-th {
+    cursor: pointer;
+    transition: background 140ms ease;
+  }
+  .sortable-th:hover {
+    background: rgb(255 255 255 / 0.055);
+  }
+  .sortable-th:hover .th-sort {
+    color: var(--fg);
+  }
   .th-sort {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 26px;
+    width: 100%;
+    height: 28px;
     padding: 0 4px;
     margin-left: -4px;
     border-radius: 6px;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--fg-3);
-  }
-  .th-sort:hover {
-    color: var(--fg);
-    background: rgb(255 255 255 / 0.06);
+    pointer-events: none;
   }
   .th-sort.active {
     color: #6ee7b7;

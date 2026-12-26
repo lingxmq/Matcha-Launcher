@@ -38,7 +38,7 @@
       ? (accUser.steam_bound && accUser.name_mode === 'steam_name' && accUser.steam_persona_name
           ? accUser.steam_persona_name
           : accUser.nickname)
-      : '登录 / 注册',
+      : '登录',
   );
   const accAvatar = $derived(accUser?.avatar ?? 'avatar:default');
   onMount(() => {
@@ -115,7 +115,7 @@
     <button
       class="acc-pill"
       class:on={app.route === 'account'}
-      title={accUser ? `我的社区主页 · ${accName}` : '登录 / 注册地图社区账号'}
+      title={accUser ? `我的社区主页 · ${accName}` : '登录地图社区账号'}
       data-sfx="tab"
       onclick={() => (app.route = 'account')}
     >

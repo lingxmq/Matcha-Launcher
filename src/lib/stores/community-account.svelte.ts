@@ -1,9 +1,14 @@
 // 地图社区个人账号与 B 站式单向互动通知状态（顶栏实时头像胶囊 + 右上角通知铃铛共享）
 import {
+  communityApiBase,
   fetchMyProfile,
   fetchUnreadNotifications,
+  getCachedCommunityUser,
   getCommunityToken,
+  isAuthInvalidError,
+  setCachedCommunityUser,
   setCommunityToken,
+  setRememberedEmail,
   type CommunityPrivateProfile,
   type CommunityUnreadSummary,
 } from '../api/community';
@@ -17,6 +22,11 @@ const EMPTY_UNREAD: CommunityUnreadSummary = {
   system_unread: 0,
 };
 
+// 启动瞬间（0ms）优先从本地持久化快照水合已登录账号，避免开机自启或冷启动闪回未登录态
+void communityApiBase();
+const bootToken = getCommunityToken();
+const bootCachedUser = bootToken ? getCachedCommunityUser() : null;
+
 export const communityAccount = $state<{
   ready: boolean;
   loading: boolean;
@@ -27,9 +37,9 @@ export const communityAccount = $state<{
   notificationsOpen: boolean;
   unread: CommunityUnreadSummary;
 }>({
-  ready: false,
+  ready: Boolean(bootCachedUser),
   loading: false,
-  user: null,
+  user: bootCachedUser,
   pendingOpenModId: null,
   pendingCommentJump: null,
   viewingUser: null,
@@ -38,6 +48,26 @@ export const communityAccount = $state<{
 });
 
 let initPromise: Promise<void> | null = null;
+let listenersBound = false;
+let needsRevalidateOnOnline = false;
+
+function ensureLifecycleSync() {
+  if (listenersBound || typeof window === 'undefined') return;
+  listenersBound = true;
+  const retryIfNeeded = () => {
+    if (getCommunityToken() && (!communityAccount.user || needsRevalidateOnOnline)) {
+      void initCommunityAccount(true);
+    }
+  };
+  window.addEventListener('online', retryIfNeeded);
+  window.addEventListener('focus', retryIfNeeded);
+}
+
+export function syncCommunityUserCache(user: CommunityPrivateProfile | null) {
+  communityAccount.user = user;
+  setCachedCommunityUser(user);
+  if (user?.email) setRememberedEmail(user.email);
+}
 
 export async function refreshUnreadNotifications(): Promise<void> {
   if (!getCommunityToken() || !communityAccount.user) {
@@ -46,30 +76,48 @@ export async function refreshUnreadNotifications(): Promise<void> {
   }
   try {
     communityAccount.unread = await fetchUnreadNotifications();
-  } catch {
-    // keep current unread snapshot on transient network hiccups
+  } catch (err) {
+    if (isAuthInvalidError(err)) {
+      setCommunityToken('');
+      syncCommunityUserCache(null);
+      communityAccount.unread = { ...EMPTY_UNREAD };
+    }
   }
 }
 
 export function initCommunityAccount(force = false): Promise<void> {
+  ensureLifecycleSync();
   if (initPromise && !force) return initPromise;
   const tok = getCommunityToken();
   if (!tok) {
-    communityAccount.user = null;
+    syncCommunityUserCache(null);
     communityAccount.unread = { ...EMPTY_UNREAD };
     communityAccount.ready = true;
     return Promise.resolve();
   }
+  // 本地已有缓存快照时先立即呈现已登录状态，后台静默刷新最新数据
+  if (!communityAccount.user) {
+    const cached = getCachedCommunityUser();
+    if (cached) communityAccount.user = cached;
+  }
   communityAccount.loading = true;
   initPromise = fetchMyProfile()
     .then((profile) => {
-      communityAccount.user = profile;
+      needsRevalidateOnOnline = false;
+      syncCommunityUserCache(profile);
       void refreshUnreadNotifications();
     })
-    .catch(() => {
-      setCommunityToken('');
-      communityAccount.user = null;
-      communityAccount.unread = { ...EMPTY_UNREAD };
+    .catch((err) => {
+      // 仅当服务端明确返回 401/403（Token 真正过期或被后台吊销）时才退出登录；
+      // 开机自启 Wi-Fi 尚未连上或短暂网络波动时保留本地登录缓存，待网络恢复自动静默同步！
+      if (isAuthInvalidError(err)) {
+        needsRevalidateOnOnline = false;
+        setCommunityToken('');
+        syncCommunityUserCache(null);
+        communityAccount.unread = { ...EMPTY_UNREAD };
+      } else {
+        needsRevalidateOnOnline = true;
+      }
     })
     .finally(() => {
       communityAccount.loading = false;
@@ -80,15 +128,18 @@ export function initCommunityAccount(force = false): Promise<void> {
 }
 
 export function acceptCommunityLogin(token: string | undefined, user: CommunityPrivateProfile) {
+  ensureLifecycleSync();
   if (token) setCommunityToken(token);
-  communityAccount.user = user;
+  needsRevalidateOnOnline = false;
+  syncCommunityUserCache(user);
   communityAccount.ready = true;
   void refreshUnreadNotifications();
 }
 
 export function logoutCommunityAccount() {
+  needsRevalidateOnOnline = false;
   setCommunityToken('');
-  communityAccount.user = null;
+  syncCommunityUserCache(null);
   communityAccount.notificationsOpen = false;
   communityAccount.unread = { ...EMPTY_UNREAD };
   app.toast('已退出社区账号');
