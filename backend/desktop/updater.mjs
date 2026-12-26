@@ -78,6 +78,10 @@ export class ClientOnlineUpdater {
       const totalBytes = Number(res.headers.get('content-length')) || 0;
       const hasher = crypto.createHash('sha256');
       const out = fs.createWriteStream(partPath);
+      let streamErr = null;
+      out.once('error', (err) => {
+        streamErr = err;
+      });
 
       let downloadedBytes = 0;
       let lastEmitAt = 0;
@@ -88,6 +92,7 @@ export class ClientOnlineUpdater {
       const reader = res.body.getReader();
       try {
         while (true) {
+          if (streamErr) throw streamErr;
           const { done, value } = await reader.read();
           if (done) break;
           if (!value || !value.byteLength) continue;
@@ -98,8 +103,16 @@ export class ClientOnlineUpdater {
 
           if (!out.write(buf)) {
             await new Promise((resolve, reject) => {
-              out.once('drain', resolve);
-              out.once('error', reject);
+              const onDrain = () => {
+                out.off('error', onErr);
+                resolve();
+              };
+              const onErr = (err) => {
+                out.off('drain', onDrain);
+                reject(err);
+              };
+              out.once('drain', onDrain);
+              out.once('error', onErr);
             });
           }
 
