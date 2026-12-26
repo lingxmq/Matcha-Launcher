@@ -89,6 +89,7 @@
       "../backend/desktop/storage.mjs": "backend/desktop/storage.mjs",
       "../backend/desktop/storage-files.mjs": "backend/desktop/storage-files.mjs",
       "../backend/desktop/settings.mjs": "backend/desktop/settings.mjs",
+      "../backend/desktop/updater.mjs": "backend/desktop/updater.mjs",
       "../backend/desktop/release-channel.json": "backend/desktop/release-channel.json",
       "../backend/desktop/host.mjs": "backend/desktop/host.mjs",
       "../backend/desktop/gamemaps-browser.mjs": "backend/desktop/gamemaps-browser.mjs",

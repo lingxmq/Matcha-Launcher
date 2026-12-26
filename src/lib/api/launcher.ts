@@ -55,6 +55,17 @@ async function attempt<T>(command: string, params: Record<string, unknown> = {},
   catch (e) { return { ok: false, missing: isMissingCommand(e), error: errorText(e).replace(/\s*\[[\w-]+\]$/, '') }; }
 }
 
+export interface ClientUpdateProgressEvent {
+  type: 'client_update_progress';
+  version: string;
+  state: 'downloading' | 'verifying' | 'installing' | 'canceled' | 'failed';
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBps: number;
+  error?: string;
+}
+
 export const launcherApi = {
   appInfo: () => attempt<AppInfo>('app-info'),
   cacheStatus: () => attempt<CacheStatus>('cache-status'),
@@ -62,6 +73,9 @@ export const launcherApi = {
   behavior: () => attempt<LauncherBehavior>('launcher-behavior-get'),
   setBehavior: (patch: Partial<LauncherBehavior>) => attempt<LauncherBehavior>('launcher-behavior-set', patch),
   checkUpdate: () => attempt<UpdateInfo>('update-check'),
+  installUpdate: (payload: { url: string; sha256?: string; version: string }) =>
+    attempt<{ status: 'installing'; sha256: string; bytes: number }>('update-install', payload),
+  cancelUpdate: () => attempt<{ canceled: boolean }>('update-cancel'),
 };
 
 export function formatBytes(n: number) {

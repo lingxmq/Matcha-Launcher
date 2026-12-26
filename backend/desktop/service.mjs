@@ -55,6 +55,7 @@ import { SdkUpdates, sdkOrigin } from '../platforms/sdk-updates.mjs';
 import { allowScreen } from '../platforms/dll-screen.mjs';
 import { NativeLibraries } from '../native-libraries.mjs';
 import { SettingsCache, checkUpdate } from './settings.mjs';
+import { ClientOnlineUpdater } from './updater.mjs';
 import channel from './release-channel.json' with { type: 'json' };
 import meta from '../package.json' with { type: 'json' };
 import { L4nPlugins } from '../l4n-plugins.mjs';
@@ -150,6 +151,7 @@ export class DesktopService extends EventEmitter {
     this.piSessionDir = options.piSessionDir ?? path.join(this.piConfigDir, 'sessions');
     this.piFiles = new PiConfigFiles(this.piConfigDir, options.piEnv ?? process.env);
     this.settingsCache = new SettingsCache(this);
+    this.onlineUpdater = new ClientOnlineUpdater({ emit: event => this.emit('event', event) });
     this.appVersion = process.env.MATCHA_APP_VERSION || meta.version;
     this.updateRepository = options.updateRepository ?? process.env.MATCHA_UPDATE_REPOSITORY ?? channel;
     this.pluginMaintenancePlans = new Map();
@@ -718,6 +720,8 @@ export class DesktopService extends EventEmitter {
       const row=await this.tasks.completed(taskId);return this.dllIntake.view(await this.dllIntake.record(row.intakeId));
     }
     if (command === 'update-check') return checkUpdate(this.appVersion, this.updateRepository, this.workshop.fetch);
+    if (command === 'update-install') return this.onlineUpdater.downloadAndInstall(params);
+    if (command === 'update-cancel') { this.onlineUpdater.cancel(); return { canceled: true }; }
     if (command === 'steam-profile') return steamProfile({ gameRoot: this.settings.gameRoot });
     if (command === 'task-list') return this.tasks.list();
     if (command === 'download-settings-get') return { ...this.tasks.settings };
