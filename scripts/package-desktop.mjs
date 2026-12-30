@@ -1,4 +1,5 @@
 // Produce a self-contained portable folder. Existing releases are kept intact.
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,8 +43,10 @@ async function packageDesktop() {
   const nodeRoot = path.dirname(process.execPath);
   const piCandidates = [
     process.env.BEACON_PI_PACKAGE,
+    path.join(project, 'vendor/pi-coding-agent'),
     path.join(nodeRoot, 'node_modules/@earendil-works/pi-coding-agent'),
     process.env.APPDATA && path.join(process.env.APPDATA, 'npm/node_modules/@earendil-works/pi-coding-agent'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs/Matcha/runtime/node_modules/@earendil-works/pi-coding-agent'),
   ].filter(Boolean);
   let piRoot = piCandidates[0];
   for (const cand of piCandidates) {
@@ -57,7 +60,9 @@ async function packageDesktop() {
     () => path.join(nodeRoot, 'LICENSE'),
     () => path.join(project, 'docs/licenses/Node-LICENSE.txt'),
   );
-  const steamComponents = ['Steam++.exe', 'Steam++.exe.config', 'assemblies', 'dotnet', 'native', 'modules/Accelerator'];
+  // Steam++ 345MB 加速引擎已抽离为首次开启「社区加速」时的按需流式下载组件；
+  // 基础安装包仅随附 292KB 的 steam_api64.dll 以保障「Steam 好友在玩」开箱即用，安装包直降 ~65%！
+  const steamComponents = ['assemblies/steam_api64.dll'];
   const steamSource = path.join(project, 'vendor/steampp', steampp.version);
   const licenses = [
     ['docs/licenses/Pi-LICENSE.txt', 'licenses/Pi-LICENSE.txt'],
@@ -94,12 +99,95 @@ async function packageDesktop() {
   const target = outputDir ?? path.join(releases, `${appName}-${config.version}-${stamp}`);
   if (!outputDir) await fs.mkdir(releases, { recursive: true });
   await fs.mkdir(target);
+  const piNormRoot = piRoot.replaceAll('\\', '/').replace(/\/+$/, '');
+  const shouldIncludeFile = p => {
+    if (p === path.join(project, 'backend/node_modules/xmlrpc/tmp')) return false;
+    const norm = p.replaceAll('\\', '/');
+
+    // Deduplicate pi-coding-agent (~5,900 duplicate unbundled files -> ~160 bundled runtime files)
+    if (norm.startsWith(piNormRoot + '/')) {
+      const rel = norm.slice(piNormRoot.length + 1);
+      if (rel === 'package.json' || /^LICENSE/i.test(rel)) return true;
+      if (rel === 'schemas' || rel.startsWith('schemas/')) return true;
+      if (rel === 'docs' || rel.startsWith('docs/')) return true;
+      if (rel === 'dist') return true;
+      if (rel === 'dist/bundle' || rel.startsWith('dist/bundle/')) return !/\.map$/i.test(rel);
+      if (
+        rel === 'dist/modes' ||
+        rel === 'dist/modes/interactive' ||
+        rel === 'dist/modes/interactive/theme' ||
+        rel.startsWith('dist/modes/interactive/theme/') ||
+        rel === 'dist/modes/interactive/assets' ||
+        rel.startsWith('dist/modes/interactive/assets/') ||
+        rel === 'dist/core' ||
+        rel === 'dist/core/export-html' ||
+        rel.startsWith('dist/core/export-html/')
+      ) {
+        return true;
+      }
+      if (rel === 'node_modules') return true;
+      if (rel === 'node_modules/@silvia-odwyer' || rel === 'node_modules/@silvia-odwyer/photon-node' || rel.startsWith('node_modules/@silvia-odwyer/photon-node/')) {
+        return !/\.(?:d\.ts|map)$/i.test(rel);
+      }
+      if (rel === 'node_modules/jiti' || rel.startsWith('node_modules/jiti/')) {
+        return !/\.(?:d\.[mc]?ts|map)$/i.test(rel);
+      }
+      if (rel === 'node_modules/quickjs-wasi' || rel.startsWith('node_modules/quickjs-wasi/')) {
+        return !/\.(?:d\.ts|map)$/i.test(rel);
+      }
+      if (
+        rel === 'node_modules/@earendil-works' ||
+        rel === 'node_modules/@earendil-works/pi-tui' ||
+        rel === 'node_modules/@earendil-works/pi-tui/package.json' ||
+        rel === 'node_modules/@earendil-works/pi-tui/native' ||
+        rel === 'node_modules/@earendil-works/pi-tui/native/win32' ||
+        rel.startsWith('node_modules/@earendil-works/pi-tui/native/win32/')
+      ) {
+        return true;
+      }
+      return false;
+    }
+
+    if (norm.includes('/node_modules/')) {
+      // Drop 8.73 MB WASM fallback redundant with @img/sharp-win32-x64 native libvips on Windows x64
+      if (norm.includes('/node_modules/@img/sharp-wasm32')) return false;
+      // Strip non-runtime TypeScript declarations, sourcemaps, changelogs, and test/example folders (keep all LICENSE*!)
+      if (/\.(?:d\.[mc]?ts|[mc]?js\.map|d\.ts\.map|tsbuildinfo)$/i.test(norm)) return false;
+      if (/\/(?:CHANGELOG|HISTORY|README)\.md$/i.test(norm)) return false;
+      if (/\/(?:__tests__|examples)\/(?:$|.)/i.test(norm)) return false;
+    }
+    return true;
+  };
   const copy = async (source, dest) => {
     await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.cp(source, dest, { recursive: true, force: false, errorOnExist: true,
-      filter: p => p !== path.join(project, 'backend/node_modules/xmlrpc/tmp') });
+    await fs.cp(source, dest, { recursive: true, force: false, errorOnExist: true, filter: shouldIncludeFile });
   };
   for (const [dest, source] of files) await copy(source, path.join(target, dest));
+
+  // Point staged pi-coding-agent package root exports directly to dist/bundle/index.js
+  const stagedPiPkgPath = path.join(target, 'runtime/node_modules/@earendil-works/pi-coding-agent/package.json');
+  const stagedPiPkg = JSON.parse(await fs.readFile(stagedPiPkgPath, 'utf8'));
+  stagedPiPkg.main = './dist/bundle/index.js';
+  stagedPiPkg.exports = {
+    '.': { import: './dist/bundle/index.js' },
+    './rpc-entry': { import: './dist/bundle/rpc-entry.js' },
+  };
+  await fs.writeFile(stagedPiPkgPath, JSON.stringify(stagedPiPkg, null, 2) + '\n', 'utf8');
+
+  // Component stamps enable 0ms layer skipping during NSIS upgrades & fast delta patches
+  const backendPkgRaw = await fs.readFile(path.join(project, 'backend/package.json'), 'utf8');
+  const depsHash = crypto.createHash('sha256').update(backendPkgRaw).digest('hex').slice(0, 16);
+  const stamps = {
+    depsStamp: `deps-${depsHash}`,
+    runtimeStamp: `node-${process.version}-pi-${pi.version}-slim2`,
+    vendorStamp: `steamapi-${steampp.version}-media-v3`,
+    steamppVersion: steampp.version,
+    piVersion: pi.version,
+    nodeVersion: process.version,
+  };
+  await fs.writeFile(path.join(target, 'backend/node_modules/.matcha-deps-stamp'), stamps.depsStamp + '\n', 'utf8');
+  await fs.writeFile(path.join(target, 'runtime/.matcha-runtime-stamp'), stamps.runtimeStamp + '\n', 'utf8');
+  await fs.writeFile(path.join(target, 'vendor/.matcha-vendor-stamp'), stamps.vendorStamp + '\n', 'utf8');
   await fs.writeFile(
     path.join(target, 'backend/desktop/release-channel.json'),
     JSON.stringify(
@@ -142,6 +230,7 @@ async function packageDesktop() {
   await fs.writeFile(path.join(target, 'release.json'), JSON.stringify({
     version: config.version, ...(beta && { channel: 'beta', identifier: variant.identifier }),
     builtAt: new Date().toISOString(), node: process.version, pi: pi.version, steampp: steampp.version,
+    stamps,
     platform: process.platform, architecture: process.arch,
   }, null, 2));
   const result = { directory: target, executable: path.join(target, exeName) };

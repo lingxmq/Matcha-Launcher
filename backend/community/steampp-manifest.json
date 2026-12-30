@@ -5,6 +5,9 @@
   "download": "https://github.com/BeyondDimension/SteamTools/releases/download/3.2.0/Steam%2B%2B_v3.2.0_win_x64.7z",
   "archiveBytes": 98363079,
   "archiveSha256": "A48CBBF7E58C92FD8C82514FF968766D85DA882743A90EF8AAED1312E8ED4404",
+  "componentUrl": "https://dl.matchamods.com/components/steampp-3.2.0-win-x64.tar.gz",
+  "componentBytes": 142240344,
+  "componentSha256": "f4d119856b163e7f975ea7b6d2cc5d5ab811c72b536ba6c90183b7d596345647",
   "license": "GPL-3.0",
   "projects": [
     "bbd6dafa-c295-eb11-abaa-a0d3c1f2a15d",

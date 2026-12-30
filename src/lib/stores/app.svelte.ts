@@ -192,6 +192,7 @@ class AppState {
     }
     this.ready = true;
   }
+  private pendingHeartbeat: Promise<void> | null = null;
   refresh(): Promise<void> {
     if (this.pendingRefresh) return this.pendingRefresh;
     this.refreshing = true;
@@ -201,6 +202,35 @@ class AppState {
       finally { this.refreshing = false; this.pendingRefresh = null; }
     })();
     return this.pendingRefresh;
+  }
+  /** 极轻量后台心跳：0 PowerShell 子进程、0 全盘 VPK/DLL 重扫，仅在检测到游戏启停或目录时间戳变化时才触发全量 refresh */
+  heartbeat(): Promise<void> {
+    if (!this.ready || this.refreshFailed) return this.refresh();
+    if (this.pendingRefresh) return this.pendingRefresh;
+    if (this.pendingHeartbeat) return this.pendingHeartbeat;
+    this.pendingHeartbeat = (async () => {
+      try {
+        const hb = await api.heartbeat();
+        if (hb.changed) {
+          await this.refresh();
+          return;
+        }
+        if (hb.checkedAt) this.checkedAt = hb.checkedAt;
+        if (this.tasks.length > 0 || (hb.tasks && hb.tasks.length > 0)) {
+          this.acceptTasks(hb.tasks);
+        }
+        if (!hb.game?.running && this.launchState === 'requested' && Date.now() - this.requestedAt > 45000) {
+          this.toast(this.requestedMode === 'direct' ? '游戏尚未保持运行，请检查游戏弹窗、Steam 登录状态与日志。' : '尚未检测到游戏进程，请检查 Steam 的启动提示。');
+          this.launchState = 'idle';
+          this.launchedAt = null;
+        }
+      } catch {
+        // Transient heartbeat failure falls back on next tick without flashing error banner
+      } finally {
+        this.pendingHeartbeat = null;
+      }
+    })();
+    return this.pendingHeartbeat;
   }
   /** ok：确认按钮的文字，缺省为「确认执行」；extra：文件清单、要点、提醒等结构化内容 */
   confirm(title: string, message: string, ok?: string, extra?: ConfirmExtra): Promise<boolean> {
@@ -600,10 +630,32 @@ class AppState {
     sfx.play('done');
     const ids = done.map((t) => t.modId).filter((id): id is string => !!id);
     const inbox = { label: '去整理', run: () => { this.route = 'mods'; this.modFilter.category = INBOX; } };
+    const pendingImport = done.filter((t) => t.source === 'community' && !t.modId && !!t.output);
     if (done.length === 1) {
       const t = done[0];
       const id = t.modId;
-      this.notify({ kind: 'ok', title: '下载完成', text: `「${t.title}」已放进「新下载」并启用`, modId: id, actions: [id ? { label: '查看', run: () => { this.focusMod = id; this.route = 'mods'; } } : inbox], ms: 9000 });
+      if (pendingImport.length === 1) {
+        const gameOpen = !!t.warning?.includes('游戏正在运行');
+        this.notify({
+          kind: 'error',
+          title: '已下载，尚未导入游戏',
+          text: gameOpen
+            ? `「${t.title}」已保存到本地，因游戏正在运行跳过了自动导入；退出游戏后请在右上角下载队列点「导入」`
+            : `「${t.title}」已保存到本地但自动导入未完成，请在下载队列点击「导入」`,
+          actions: [{ label: '打开下载队列', run: () => { this.downloadsOpen = true; } }],
+          ms: 12000,
+        });
+      } else {
+        this.notify({ kind: 'ok', title: '下载完成', text: `「${t.title}」已放进「新下载」并启用`, modId: id, actions: [id ? { label: '查看', run: () => { this.focusMod = id; this.route = 'mods'; } } : inbox], ms: 9000 });
+      }
+    } else if (pendingImport.length > 0) {
+      this.notify({
+        kind: 'error',
+        title: `${done.length} 个下载完成（${pendingImport.length} 个待导入）`,
+        text: `有 ${pendingImport.length} 个地图包因游戏运行中未自动导入，退出游戏后在下载队列点击「导入」即可启用`,
+        actions: [{ label: '打开下载队列', run: () => { this.downloadsOpen = true; } }],
+        ms: 12000,
+      });
     } else {
       this.notify({ kind: 'ok', title: '下载完成', text: `${done.length} 个 Mod 已放进「新下载」并启用`, modId: ids[0], actions: [inbox], ms: 9000 });
     }

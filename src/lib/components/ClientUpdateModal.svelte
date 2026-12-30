@@ -15,6 +15,7 @@
   import { formatBytes } from '../api/launcher';
   import { browser } from '../browser/browser.svelte';
   import { app } from '../stores/app.svelte';
+  import { globalNetworkRoute } from '../stores/network-route.svelte';
 
   const info = $derived(clientUpdate.info);
   const visible = $derived(Boolean(info?.hasUpdate && (clientUpdate.modalOpen || info.forceUpdate)));
@@ -86,9 +87,13 @@
       <div class="meta-strip">
         <span class="meta-item">
           <ShieldCheck size={13} />
-          免登录官方直连 · 自动覆盖升级保留全部数据
+          {info.patchUrl ? '极速增量热更' : '6 线程并发直连'} · {globalNetworkRoute.summary}
         </span>
-        {#if info.fileSizeBytes}
+        {#if info.patchUrl && info.patchSizeBytes}
+          <span class="mono" title={info.fileSizeBytes ? `完整安装包 ${formatBytes(info.fileSizeBytes)}，已自动匹配极速增量包` : undefined}>
+            {formatBytes(info.patchSizeBytes)} <small style="opacity:.65">(增量包)</small>
+          </span>
+        {:else if info.fileSizeBytes}
           <span class="mono">{formatBytes(info.fileSizeBytes)}</span>
         {/if}
       </div>

@@ -31,9 +31,15 @@ export interface Prefs {
   zoom: number;
   /** 减弱动效：关掉大部分过渡和动画；系统开了「减少动画」时总是生效 */
   reduceMotion: boolean;
+  /** 进入服务器页时的默认展示视图：经典千服列表 / 3D 篝火营地 */
+  serverDefaultView: 'classic' | 'camp';
+  /** 是否已完成首次服务器视图选择弹窗 */
+  serverViewPrompted: boolean;
+  /** 节假日限定氛围微效（如跨年微雪/薄霜徽章，仅节假日期间生效） */
+  holidayEffects: boolean;
 }
 
-const defaults: Prefs = { busySend: 'followUp', thinking: 'auto', replySound: true, autoTitle: true, showUsage: true, enterSends: true, panelWidth: 380, panelWide: false, likePrompt: true, systemNotify: true, afterLaunch: 'keep', agentWindow: true, zoom: 1, reduceMotion: false };
+const defaults: Prefs = { busySend: 'followUp', thinking: 'auto', replySound: true, autoTitle: true, showUsage: true, enterSends: true, panelWidth: 380, panelWide: false, likePrompt: true, systemNotify: true, afterLaunch: 'keep', agentWindow: true, zoom: 1, reduceMotion: false, serverDefaultView: 'classic', serverViewPrompted: false, holidayEffects: true };
 
 function load(): Prefs {
   try { return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { return { ...defaults }; }

@@ -52,6 +52,10 @@ function doneStats(t: ModTask) {
   return [bytes ? size(bytes) : '', bytes && bps ? `用时 ${span(bytes / bps)}` : '', bps ? `平均 ${size(bps)}/s` : ''].filter(Boolean);
 }
 
+/** 社区地图包已落盘但因游戏运行中或异常未自动导入 Mod 库，需在退出游戏后点击一键补导 */
+export const needsCommunityImport = (t: ModTask) =>
+  t.kind === 'download' && t.source === 'community' && t.state === 'done' && !t.modId && !!t.output;
+
 export function taskLine(t: ModTask): string {
   const other = t.gameRoot && app.game?.root && t.gameRoot.toLowerCase() !== app.game.root.toLowerCase() ? ' · 其他游戏目录' : '';
   switch (t.state) {
@@ -67,7 +71,11 @@ export function taskLine(t: ModTask): string {
       return ['已暂停', progressText(t), redo].filter(Boolean).join(' · ') + other;
     }
     case 'done': return t.kind === 'pack' ? (t.output ? `已打包到桌面 · ${t.fileCount} 个资源` : t.warning || `已打包并导入 · ${t.fileCount} 个资源`) + other
-      : t.kind === 'download' ? ['已下载', ...doneStats(t)].join(' · ') + other : `已解包到「${t.dir ? baseName(t.dir) : '桌面'}」${t.fileCount ? ` · ${t.fileCount} 个文件` : ''}${other}`;
+      : t.kind === 'download'
+        ? (needsCommunityImport(t)
+            ? [(t.warning?.includes('游戏正在运行') ? '未导入（游戏运行中）' : '已下载待导入'), ...doneStats(t)].join(' · ') + other
+            : ['已下载', ...doneStats(t)].join(' · ') + other)
+        : `已解包到「${t.dir ? baseName(t.dir) : '桌面'}」${t.fileCount ? ` · ${t.fileCount} 个文件` : ''}${other}`;
     case 'failed': return `失败：${t.error?.message ?? '未知错误'}`;
     case 'canceled': return '已取消';
   }

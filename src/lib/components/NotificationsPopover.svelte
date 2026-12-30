@@ -11,7 +11,9 @@
   import UserRound from '@lucide/svelte/icons/user-round';
   import CommunityAvatar from './CommunityAvatar.svelte';
   import RichCommentText from './RichCommentText.svelte';
+  import { openQqGroupModal } from './QqGroupModal.svelte';
   import { app } from '../stores/app.svelte';
+  import { windowState } from '../stores/window-state.svelte';
   import {
     communityAccount,
     jumpToCommunityNotification,
@@ -19,6 +21,7 @@
     refreshUnreadNotifications,
   } from '../stores/community-account.svelte';
   import {
+    OFFICIAL_QQ_GROUP,
     fetchCommunityNotifications,
     markCommunityNotificationsRead,
     type CommunityNotificationCategory,
@@ -132,13 +135,13 @@
   onMount(() => {
     void refreshUnreadNotifications();
     const onFocus = () => {
-      if (!document.hidden && !app.game?.running && communityAccount.user) {
+      if (!windowState.suspended && !app.game?.running && communityAccount.user) {
         void refreshUnreadNotifications();
       }
     };
     window.addEventListener('focus', onFocus);
     const timer = setInterval(() => {
-      if (!document.hidden && !app.game?.running && communityAccount.user) {
+      if (!windowState.suspended && !app.game?.running && communityAccount.user) {
         void refreshUnreadNotifications();
       }
     }, 60_000);
@@ -213,6 +216,14 @@
             }}
           >
             前往登录 / 注册
+          </button>
+          <button
+            type="button"
+            class="read-all"
+            style="margin-top:4px;"
+            onclick={() => openQqGroupModal(true)}
+          >
+            官方求图/开黑 QQ 群：{OFFICIAL_QQ_GROUP}（扫码 / 复制）
           </button>
         </div>
       {:else}

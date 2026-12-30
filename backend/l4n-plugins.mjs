@@ -87,7 +87,11 @@ export class L4nPlugins {
       hostEnabled = !!await platformPath(root, 'bin/left4neko.dll') && !!entry &&
         (await readBytes(entry, 64 * 1024 * 1024)).includes(Buffer.from('left4neko.dll'));
     }
-    const running = inspection.processes.some(p => p.path && key(p.path) === key(path.join(root, 'left4dead2.exe')));
+    const running = inspection.processes.some(p =>
+      p.path
+        ? key(path.dirname(p.path)) === key(root) && /left4dead2[^\\/]*\.exe$/i.test(path.basename(p.path))
+        : /left4dead2/i.test(p.name || ''),
+    );
     const external = runtime?.externalModules;
     const observed = running && external?.observed === true;
     const loaded = new Set((observed ? external.l4nPlugins ?? [] : []).map(key));

@@ -27,7 +27,8 @@ import { Workshop } from '../mods/workshop.mjs';
 import { Bilibili } from '../bilibili.mjs';
 import { GameMaps, gameMapsId } from '../mods/gamemaps.mjs';
 import { downloadCommunityMod } from '../mods/community-hub.mjs';
-import { listBrowserArchive } from '../mods/browser-downloads.mjs';
+import { SmartNetworkRouter } from '../mods/network-route.mjs';
+import { listBrowserArchive, listVpkArchive, archiveImportFiles, releaseExtracted } from '../mods/browser-downloads.mjs';
 import { regular, identity, readVpk } from '../mods/vpk.mjs';
 import { libraryId, workshopId } from '../mods/library.mjs';
 import { extractMod } from '../mods/extract.mjs';
@@ -79,8 +80,14 @@ const desktopMode = mode => mode === 'direct' || mode === 'development' ? 'modde
 const defaults = () => ({ version: 1, gameRoot: '', profiles: [defaultProfile()], activeProfileId: 'default', categories: [{ id: 'cat-none', name: '未分类', builtin: true }], assignments: {}, modMeta: {}, favoriteCollections: [] });
 const fail = (code, message) => { throw new core.PlatformError(code, message); };
 const exists = async p => fs.access(p).then(() => true, () => false);
+const isL4d2ExePath = p => typeof p === 'string' && /left4dead2[^\\/]*\.exe$/i.test(path.basename(p));
+const isMainGameProcess = (root, proc) =>
+  Boolean(root && proc?.path && isL4d2ExePath(proc.path) && samePath(path.dirname(proc.path), root));
+const findMainGameProcess = (root, procs = []) =>
+  procs?.find(p => isMainGameProcess(root, p)) ??
+  procs?.find(p => !p?.path && /left4dead2/i.test(p?.name || ''));
 const isQuickTestProcess = (root, process) => {
-  if (!process.path || path.basename(process.path).toLowerCase() !== 'left4dead2.exe') return false;
+  if (!process?.path || !isL4d2ExePath(process.path)) return false;
   const session = path.dirname(process.path), folder = path.dirname(session);
   return /^[0-9a-f-]{36}$/.test(path.basename(session)) && isFolder(folder, 'tests') && samePath(path.dirname(folder), root);
 };
@@ -120,7 +127,8 @@ export class DesktopService extends EventEmitter {
     this.packRegister = new PackRegister(this.dataDir, this.externalPlatforms);
     this.packRemoval = new PackRemoval(this);
     this.community = new CommunityAcceleration({ dataDir: this.dataDir, supported: options.communityDesktop === true && process.platform === 'win32',
-      emit: event => this.emit('event', event) });
+      emit: event => this.emit('event', event),
+      fetch: (...args) => (this.networkRouter ? this.networkRouter.fetchDownload(...args) : globalThis.fetch(...args)) });
     this.platformLifecycle = new PlatformLifecycle({ dataDir: this.dataDir, readOnly: this.externalPlatforms,
       inspectGame: root => this.core.inspectGame(root), fetch: options.platformFetch, beforeWrite: options.platformBeforeWrite });
     this.externalPlatforms.managed = this.platformLifecycle;
@@ -151,7 +159,26 @@ export class DesktopService extends EventEmitter {
     this.piSessionDir = options.piSessionDir ?? path.join(this.piConfigDir, 'sessions');
     this.piFiles = new PiConfigFiles(this.piConfigDir, options.piEnv ?? process.env);
     this.settingsCache = new SettingsCache(this);
-    this.onlineUpdater = new ClientOnlineUpdater({ emit: event => this.emit('event', event) });
+    this.networkRouter = new SmartNetworkRouter({
+      emit: event => this.emit('event', event),
+      autoWatch: options.communityDesktop === true,
+      isGameRunning: async () => {
+        if (this.lastSnapshotMeta?.running) return true;
+        try {
+          const r = await this.root();
+          if (!r) return false;
+          const st = await this.core.inspectGame(r);
+          return Boolean(st?.running || st?.processes?.length);
+        } catch {
+          return false;
+        }
+      },
+    });
+    this.onlineUpdater = new ClientOnlineUpdater({
+      dataDir: this.dataDir,
+      emit: event => this.emit('event', event),
+      fetchImpl: this.networkRouter.fetchDownload,
+    });
     this.appVersion = process.env.MATCHA_APP_VERSION || meta.version;
     this.updateRepository = options.updateRepository ?? process.env.MATCHA_UPDATE_REPOSITORY ?? channel;
     this.pluginMaintenancePlans = new Map();
@@ -301,7 +328,7 @@ export class DesktopService extends EventEmitter {
   }
   async l4nPluginSnapshot() {
     const root = await this.requireRoot(), inspection = await this.core.inspectGame(root);
-    const process = inspection.processes.find(p => p.path && samePath(p.path, path.join(root, 'left4dead2.exe')));
+    const process = findMainGameProcess(root, inspection.processes);
     let runtime, issue;
     if (process && inspection.platform.status === 'installed') {
       try { runtime = (await this.core.runtimeRequest(process.pid, { type: 'status' }, { timeoutMs: 1200 })).result; }
@@ -564,7 +591,7 @@ export class DesktopService extends EventEmitter {
     for (const [pluginId, error] of this.dllMetadataIssues) issues.push({ ...error, pluginId });
     let overlays = {};
     try { overlays = await this.pluginOverlays.all(); } catch (e) { issues.push(core.errorRecord(e)); }
-    const normalProcess = inspection?.processes.find(p => p.path && samePath(p.path, path.join(root, 'left4dead2.exe')));
+    const normalProcess = findMainGameProcess(root, inspection?.processes);
     let inventory = [], runtime = null;
     if (inspection && !['absent', 'unowned'].includes(inspection.platform.status)) {
       try { inventory = await this.core.listPlugins(root, { includeConfig: true }); }
@@ -635,6 +662,83 @@ export class DesktopService extends EventEmitter {
         version: inspection?.platform.version ?? null, connected: !!dll.runtime, pendingOperations: inspection?.pendingOperations ?? [] },
       plugins, availablePlugins, l4nPlugins, externalPacks, nativeLibraries: dll.nativeLibraries, issues, checkedAt: new Date().toISOString() };
   }
+  async computeWatchFingerprint(root) {
+    if (!root) return 'no-root';
+    const targets = [
+      path.join(root, 'left4dead2', 'addons'),
+      path.join(root, 'left4dead2', 'addons', 'workshop'),
+      path.join(root, 'left4dead2', 'addonlist.txt'),
+      path.join(root, 'bin', 'l4p', 'plugins'),
+      path.join(root, 'bin', 'l4p', 'enabled.txt'),
+      path.join(root, 'bin', 'l4p', 'platform-state.json'),
+      path.join(root, 'bin', 'neko', 'plugins'),
+    ];
+    const parts = await Promise.all(
+      targets.map(p =>
+        fs.stat(p).then(
+          s => `${Math.trunc(s.mtimeMs)}:${s.size}`,
+          () => '-',
+        ),
+      ),
+    );
+    return parts.join('|');
+  }
+  applyNativeProbe(params) {
+    const probe = params && typeof params === 'object' ? params._nativeProbe : null;
+    if (!probe || typeof probe !== 'object') return;
+    core.setNativeGameProcsHint?.(probe);
+    if (typeof probe.sysProxy === 'string') {
+      this.networkRouter.ingestNativeSysProxy(probe.sysProxy);
+    }
+  }
+  async heartbeat(params = {}) {
+    this.applyNativeProbe(params);
+    if (this.core !== core || !this.lastSnapshotMeta) {
+      return { changed: true };
+    }
+    const meta = this.lastSnapshotMeta;
+    const expectedRoot = this.settings.gameRoot || meta.root || '';
+    if (expectedRoot !== meta.root) {
+      return { changed: true };
+    }
+    let procs = [];
+    try {
+      procs = await core.windowsProcesses();
+    } catch {
+      return { changed: true };
+    }
+    const normalProc = expectedRoot ? findMainGameProcess(expectedRoot, procs) : null;
+    const anyProc = normalProc ?? (expectedRoot ? procs.find(p => isQuickTestProcess(expectedRoot, p)) : null);
+    // If native ToolHelp detected a brand-new left4dead2* variant without resolved metadata yet, trigger full refresh
+    const unresolvedNewGame = !anyProc && procs.some(p => !p.path && /left4dead2/i.test(p.name || ''));
+    if (unresolvedNewGame) {
+      return { changed: true };
+    }
+    const running = Boolean(anyProc);
+    const pid = anyProc?.pid ?? null;
+    const startedAt = anyProc?.startedAt ?? null;
+    if (running !== meta.running || pid !== meta.pid) {
+      return { changed: true };
+    }
+    if (running && normalProc && meta.runtimeInstalled && !meta.runtimeConnected) {
+      try {
+        const rt = await this.core.runtimeRequest(normalProc.pid, { type: 'status' }, { timeoutMs: 600 });
+        if (rt?.result) return { changed: true };
+      } catch {
+        // runtime not ready yet
+      }
+    }
+    const fp = await this.computeWatchFingerprint(expectedRoot);
+    if (fp !== meta.watchFp) {
+      return { changed: true };
+    }
+    return {
+      changed: false,
+      checkedAt: new Date().toISOString(),
+      game: { running, ...(pid ? { pid } : {}), ...(startedAt ? { startedAt } : {}) },
+      tasks: this.tasks.list(),
+    };
+  }
   async snapshot() {
     const discovery = await this.core.discover();
     const root = this.settings.gameRoot || discovery.games[0]?.gameRoot || '';
@@ -670,6 +774,15 @@ export class DesktopService extends EventEmitter {
     catch (e) { issues.push(core.errorRecord(e)); }
     const platforms = [];
     this.modFileIndex = { root, fileIndex, mods, modsById: new Map(mods.map(mod => [mod.id, mod])) };
+    const watchFp = await this.computeWatchFingerprint(root);
+    this.lastSnapshotMeta = {
+      root,
+      running: !!process,
+      pid: process?.pid ?? null,
+      runtimeInstalled: inspection?.platform.status === 'installed',
+      runtimeConnected: !!runtime,
+      watchFp,
+    };
     return {
       game: { installed: !!inspection, root, steamId: '550', build: inspection?.steamBuildId ?? '—', running: !!process, pid: process?.pid, startedAt: process?.startedAt },
       launch: launchSpec(this.launchMode, undefined, this.gameSettings()),
@@ -699,10 +812,16 @@ export class DesktopService extends EventEmitter {
     try{return await this.dispatchRequest(command,params,confirmation)}finally{if(writing)this.storageOps--}
   }
   async dispatchRequest(command, params = {}, confirmation) {
+    this.applyNativeProbe(params);
     // 不进串行队列：等这份回执的操作本身可能正占着队列
     if (command === 'ui-response') return this.uiResponse(params);
+    if (command === 'heartbeat') return this.heartbeat(params);
     if (command.startsWith('platform-') && command !== 'platform-preview-launch') fail('platform_retired', '旧平台入口已撤下，请使用 DLL 页的 L4N 整包开关。');
     if (command === 'community-status') return this.community.status();
+    if (command === 'network-route-status') return this.networkRouter.getStatus({ ensureProbed: params?.probe !== false });
+    if (command === 'network-route-probe') return this.networkRouter.probe({ force: true, reason: params?.reason || 'manual', policy: params?.policy });
+    if (command === 'community-http') return this.networkRouter.requestCommunityHttp(params);
+    if (command === 'community-range-probe') return this.networkRouter.probeRangeBytes(params);
     if (command === 'community-set') { this.confirm(confirmation); return this.community.setEnabled(params.enabled, { consent: params.consent === true }); }
     if (command === 'community-recover') { this.confirm(confirmation); return this.community.recover(); }
     if (command === 'community-check') {
@@ -719,7 +838,7 @@ export class DesktopService extends EventEmitter {
       this.confirm(confirmation);const {taskId}=await this.serial(()=>this.queueSdkUpdate(params.id));
       const row=await this.tasks.completed(taskId);return this.dllIntake.view(await this.dllIntake.record(row.intakeId));
     }
-    if (command === 'update-check') return checkUpdate(this.appVersion, this.updateRepository, this.workshop.fetch);
+    if (command === 'update-check') return checkUpdate(this.appVersion, this.updateRepository, this.networkRouter.fetchApi);
     if (command === 'update-install') return this.onlineUpdater.downloadAndInstall(params);
     if (command === 'update-cancel') { this.onlineUpdater.cancel(); return { canceled: true }; }
     if (command === 'steam-profile') return steamProfile({ gameRoot: this.settings.gameRoot });
@@ -889,6 +1008,7 @@ export class DesktopService extends EventEmitter {
       const downloadRoot = this.storage.paths?.community ?? path.join(this.dataDir, 'community', 'downloads');
       return downloadCommunityMod(request, ctx, {
         downloadRoot,
+        fetchImpl: this.networkRouter.fetchDownload,
         importFiles: (files) => this.serial(async () => {
           if (!request.gameRoot) return { imported: [] };
           const imported = [];
@@ -1161,6 +1281,9 @@ export class DesktopService extends EventEmitter {
             title,
             mapTitle: p.mapTitle || title,
             downloadUrl: p.downloadUrl,
+            ...(typeof p.downloadUrlAlt === 'string' && /^https?:\/\//i.test(p.downloadUrlAlt)
+              ? { downloadUrlAlt: p.downloadUrlAlt }
+              : {}),
             fileName: p.fileName || `hub_${id}.zip`,
             expectedSize: Number(p.expectedSize) || 0,
             sha256: p.sha256 || '',
@@ -1169,6 +1292,69 @@ export class DesktopService extends EventEmitter {
           title,
         );
         return { ...created, dir };
+      }
+      case 'community-import-download': {
+        this.confirm(confirmation);
+        const taskId = String(p.taskId ?? '').trim();
+        const record = this.tasks.records.get(taskId);
+        if (!record || record.kind !== 'download' || record.request?.source !== 'community' || record.state !== 'done') {
+          fail('invalid_argument', '未找到可导入的社区下载记录。');
+        }
+        const targetFile = record.output;
+        if (typeof targetFile !== 'string' || !targetFile) {
+          fail('path_missing', '下载文件路径缺失，请重新下载。');
+        }
+        await regular(targetFile);
+        const gameRoot = await this.requireRoot();
+        let extracted = [];
+        try {
+          const isZip = /\.zip$/i.test(targetFile);
+          const selected = isZip ? (await listVpkArchive(targetFile)).items.map(i => i.name) : undefined;
+          if (isZip && (!selected || !selected.length)) {
+            fail('invalid_vpk', '压缩包中未检测到可用的 .vpk 地图文件。');
+          }
+          extracted = await archiveImportFiles(targetFile, selected);
+          const imported = await this.serial(async () => {
+            const ids = [];
+            for (const file of extracted) {
+              const result = await this.modManager.import({
+                gameRoot,
+                file,
+                ownedDownload: isZip,
+                replaceExisting: true,
+                confirmation: { approved: true, source: 'user' },
+              });
+              await this.save({
+                ...this.settings,
+                modMeta: { ...this.settings.modMeta, [result.id]: { ...this.settings.modMeta[result.id], inbox: true } },
+                modOrigins: {
+                  ...this.settings.modOrigins,
+                  [result.id]: {
+                    pageUrl: record.request.pageUrl || 'https://matchamods.com',
+                    title: record.request.mapTitle || record.title,
+                    downloadId: record.taskId,
+                  },
+                },
+              });
+              ids.push(result.id);
+            }
+            if (ids.length) await this.enableNewMods(gameRoot, ids);
+            return ids;
+          });
+          if (imported.length) {
+            record.modId = imported[0];
+            record.imported = imported;
+            record.gameRoot = gameRoot;
+            delete record.warning;
+            this.tasks.publish(record);
+            await this.tasks.save();
+          }
+          return { modId: imported[0] ?? null, imported };
+        } finally {
+          if (extracted.length && /\.zip$/i.test(targetFile)) {
+            await releaseExtracted(targetFile, extracted).catch(() => {});
+          }
+        }
       }
       case 'workshop-download': {
         this.confirm(confirmation);
@@ -1265,7 +1451,7 @@ export class DesktopService extends EventEmitter {
         if (typeof p.gameRoot !== 'string' || !samePath(p.gameRoot, gameRoot)) fail('game_changed', '游戏目录已切换，请刷新后再试。');
         if (!Number.isInteger(p.pid) || typeof p.startedAt !== 'string') fail('game_process_changed', '请刷新游戏进程后再试。');
         const inspection = await this.core.inspectGame(gameRoot);
-        const games = inspection.processes.filter(process => samePath(process.path, path.join(gameRoot, 'left4dead2.exe')) || isQuickTestProcess(gameRoot, process));
+        const games = inspection.processes.filter(process => isMainGameProcess(gameRoot, process) || isQuickTestProcess(gameRoot, process));
         const target = games.find(process => process.pid === p.pid && process.startedAt === p.startedAt);
         if (target) return this.core.stopGameProcess(target);
         if (games.length) fail('game_process_changed', '游戏进程已变化，请刷新后再试。');
@@ -1413,5 +1599,5 @@ export class DesktopService extends EventEmitter {
   }
   async close() {
     for (const [id, w] of this.uiPending ?? []) { this.uiPending.delete(id); w.reject(Object.assign(new Error('Matcha 正在关闭。'), { code: 'ui_unavailable' })); }
-    clearInterval(this.sdkTimer); await this.storage.worker; await this.sdkUpdates.close(); await this.community.close(); await this.bilibili.close(); await this.tasks.close(); await this.gamemaps.close(); await this.queue; await this.piQueue; await this.piFiles.queue; await this.closePi(); await this.serverManager.close(); await this.workshop.close(); }
+    clearInterval(this.sdkTimer); await this.networkRouter.close(); await this.storage.worker; await this.sdkUpdates.close(); await this.community.close(); await this.bilibili.close(); await this.tasks.close(); await this.gamemaps.close(); await this.queue; await this.piQueue; await this.piFiles.queue; await this.closePi(); await this.serverManager.close(); await this.workshop.close(); }
 }

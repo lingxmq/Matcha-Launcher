@@ -5,7 +5,10 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import Download from '@lucide/svelte/icons/download';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
+  import Copy from '@lucide/svelte/icons/copy';
   import Keys from '../components/Keys.svelte';
+  import { openQqGroupModal } from '../components/QqGroupModal.svelte';
+  import { OFFICIAL_QQ_GROUP } from '../api/community';
   import { desktop } from '../api/bridge';
   import { appInfo, loadAppInfo } from '../stores/app-info.svelte';
   import { checkClientUpdate, clientUpdate } from '../stores/client-update.svelte';
@@ -61,6 +64,18 @@
       </div>
     </div>
     {#if update?.hasUpdate && update.notes}<p class="note notes">{update.notes}</p>{/if}
+    <div class="line">
+      <div class="lt">
+        <b>官方求图与开黑交流群</b>
+        <span class="sub">QQ 群 <span class="mono">{OFFICIAL_QQ_GROUP}</span> · 三方地图许愿、紫黑格排雷、四黑组队与问题反馈</span>
+      </div>
+      <button
+        class="btn"
+        onclick={() => openQqGroupModal(true)}
+      >
+        <Copy size={14} />二维码 / 复制群号
+      </button>
+    </div>
     <div class="line">
       <div class="lt"><b>欢迎引导</b></div>
       <button class="btn" onclick={showWelcome}>再看一遍</button>

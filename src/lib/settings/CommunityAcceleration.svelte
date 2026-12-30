@@ -15,6 +15,9 @@
     message: string;
     consentRequired: boolean;
     recoveryRequired: boolean;
+    installed?: boolean;
+    bundled?: boolean;
+    componentBytes?: number;
   }
   interface Probe { ok: boolean; route: 'steampp' | 'system'; status?: number; elapsedMs: number; message?: string }
   let info = $state<Status>();
@@ -45,9 +48,13 @@
     const enabled = !info.enabled && !recover;
     const consent = enabled && info.consentRequired;
     working = true; problem = ''; probe = '';
+    const needsOnDemandDownload = enabled && !info.installed && !info.bundled;
+    const sizeTip = needsOnDemandDownload
+      ? `\n\n首次开启将自动高速下载 Steam++ ${info.version} 官方签名组件（约 ${Math.round((info.componentBytes || 142_240_344) / (1024 * 1024))} MiB，仅首次下载一次并持久缓存）。`
+      : '';
     try {
       if (consent && !await app.confirm('启用 Steam 社区加速',
-        'Steam++ 会在本机生成并信任一张根证书，通过本地服务处理加速站点的 HTTPS，再按 Steam++ 规则连接上游。启用时临时修改 Windows hosts；关闭加速或退出 Matcha 时恢复这些记录。\n\n证书留在本机供下次启用。若 Windows 弹出管理员授权，请确认后继续。',
+        'Steam++ 会在本机生成并信任一张根证书，通过本地服务处理加速站点的 HTTPS，再按 Steam++ 规则连接上游。启用时临时修改 Windows hosts；关闭加速或退出 Matcha 时恢复这些记录。\n\n证书留在本机供下次启用。若 Windows 弹出管理员授权，请确认后继续。' + sizeTip,
         '同意并启用')) return;
       info = recover ? await call<Status>('community-recover', {}, true)
         : await call<Status>('community-set', { enabled, consent }, true);
@@ -82,7 +89,7 @@
         <div class="lt">
           <b>Steam 社区加速
             <span class="state" class:active={info.active} role="status">{#if busy}<LoaderCircle size={11} class="spin" />{:else}<i></i>{/if}{statusLabel}</span></b>
-          {#if info.message}<span class="sub">{info.message}</span>{:else if info.active}<span class="sub">刷新已打开的工坊页面后生效</span>{/if}
+          {#if info.message}<span class="sub">{info.message}</span>{:else if info.active}<span class="sub">刷新已打开的工坊页面后生效</span>{:else if !info.installed && !info.bundled}<span class="sub">首次开启自动按需下载组件（仅需下载一次 · 平时不占安装包体积）</span>{/if}
         </div>
         <Toggle on={info.enabled} disabled={busy || info.recoveryRequired} onchange={() => void toggle()} label="Steam 社区加速" />
       </div>

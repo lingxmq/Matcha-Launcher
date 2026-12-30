@@ -39,6 +39,9 @@ export interface UpdateInfo {
   portableUrl?: string;
   sha256?: string;
   fileSizeBytes?: number;
+  patchUrl?: string;
+  patchSha256?: string;
+  patchSizeBytes?: number;
   notes?: string;
   publishedAt?: string;
   source?: 'matchamods' | 'github-fork';
@@ -73,8 +76,15 @@ export const launcherApi = {
   behavior: () => attempt<LauncherBehavior>('launcher-behavior-get'),
   setBehavior: (patch: Partial<LauncherBehavior>) => attempt<LauncherBehavior>('launcher-behavior-set', patch),
   checkUpdate: () => attempt<UpdateInfo>('update-check'),
-  installUpdate: (payload: { url: string; sha256?: string; version: string }) =>
-    attempt<{ status: 'installing'; sha256: string; bytes: number }>('update-install', payload),
+  installUpdate: (payload: {
+    url: string;
+    sha256?: string;
+    version: string;
+    patchUrl?: string;
+    patchSha256?: string;
+    patchSizeBytes?: number;
+  }) =>
+    attempt<{ status: 'installing'; sha256: string; bytes: number; mode?: 'patch' | 'full' }>('update-install', payload),
   cancelUpdate: () => attempt<{ canceled: boolean }>('update-cancel'),
 };
 

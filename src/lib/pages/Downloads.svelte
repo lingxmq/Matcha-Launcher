@@ -23,7 +23,7 @@
   import Play from '@lucide/svelte/icons/play';
   import Gauge from '@lucide/svelte/icons/gauge';
   import { app, mib } from '../stores/app.svelte';
-  import { downloads, endAt, ended, ratio, size, streaming, taskLine, webAt, webEnded, webSized } from '../stores/downloads.svelte';
+  import { downloads, endAt, ended, needsCommunityImport, ratio, size, streaming, taskLine, webAt, webEnded, webSized } from '../stores/downloads.svelte';
   import DownloadLimits from '../components/DownloadLimits.svelte';
   import { nav } from '../stores/nav.svelte';
   import { transfer, eta, left, when, type Rate } from '../stores/transfer.svelte';
@@ -33,10 +33,34 @@
   import { errorText } from '../api/bridge';
   import { reduceMotion } from '../motion';
   import ModThumb from '../components/ModThumb.svelte';
+  import SafehouseTip from '../components/SafehouseTip.svelte';
   import type { ModTask } from '../types';
 
   let archive = $state<{ id: string; listing: BrowserArchive; selected: string[] } | null>(null);
   let working = $state('');
+
+  async function importCommunityTask(t: ModTask) {
+    if (working) return;
+    if (app.game?.running) {
+      app.toast('请先退出求生之路 2 游戏，再点击导入');
+      return;
+    }
+    working = t.taskId;
+    try {
+      const res = await api.importCommunityDownload(t.taskId);
+      await app.refresh();
+      app.notify({
+        kind: 'ok',
+        title: '地图已导入并启用',
+        text: `「${t.title}」已自动解压并启用（共 ${res.imported.length} 个 VPK），进游戏即可游玩`,
+        modId: res.modId ?? undefined,
+      });
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      working = '';
+    }
+  }
   const still = reduceMotion();
   const enter = { y: still ? 0 : 8, duration: still ? 0 : 240, easing: cubicOut };
   // 任务从「进行中」挪到「已结束」：同一行飞过去（crossfade），其余行顺势补位（flip）；新出现的行轻轻上浮，清除的行淡出
@@ -243,13 +267,15 @@
   {@const r = ratio(t)}
   {@const currentRoot = !t.gameRoot || t.gameRoot.toLowerCase() === app.game.root.toLowerCase()}
   {@const mod = t.modId && currentRoot ? app.mod(t.modId) : undefined}
+  {@const pendingImport = needsCommunityImport(t)}
   {@const gone = t.state === 'done' && (t.kind === 'download' || t.kind === 'pack') && !!t.modId && !mod && currentRoot && app.capabilities.mods}
   {@const rate = streaming(t) ? transfer.rates[t.taskId] : undefined}
   {@const fresh = downloads.fresh.has(t.taskId)}
   <div class="row" class:failed={t.state === 'failed'} class:muted={t.state === 'canceled'} class:fresh>
     <span class="pv">
       {#if mod}<ModThumb {mod} />{:else if t.kind === 'download'}<Download size={16} />{:else}<PackageOpen size={16} />{/if}
-      {#if t.state === 'done'}<i class="ok" class:pop={fresh}><Check size={10} strokeWidth={3} /></i>{/if}
+      {#if pendingImport}<i class="ok" style="background:#f59e0b;color:#1c1917;font-style:normal;font-weight:800;font-size:10px" title={t.warning || '尚未导入游戏'}>!</i>
+      {:else if t.state === 'done'}<i class="ok" class:pop={fresh}><Check size={10} strokeWidth={3} /></i>{/if}
     </span>
     <div class="body">
       <div class="name-line">
@@ -258,7 +284,7 @@
         {:else if done}{@const at = endAt(t)}<time class="when mono" datetime={at} title={new Date(at).toLocaleString()}>{when(at)}</time>{/if}
       </div>
       <div class="sub-line">
-        <span class="sub" title={t.state === 'failed' ? t.error?.code : undefined}>{#if gone}<i class="gone">已删除</i>{/if}{taskLine(t)}{#if t.archiveCleaned} · 压缩包已清理{/if}</span>
+        <span class="sub" style={pendingImport ? 'color:#fbbf24' : undefined} title={t.state === 'failed' ? t.error?.code : t.warning || undefined}>{#if gone}<i class="gone">已删除</i>{/if}{taskLine(t)}{#if t.archiveCleaned} · 压缩包已清理{/if}</span>
         {#if rate}<span class="rate mono" class:stall={rate.stalled > 0}>{rateText(rate)}</span>{/if}
       </div>
       {#if !done}<span class="track" class:indet={r === null && t.state !== 'queued' && t.state !== 'paused'} class:queued={t.state === 'queued'} class:paused={t.state === 'paused'} class:stall={!!rate?.stalled} class:verify={t.state === 'verifying'}><span class="fill" style:transform="scaleX({r ?? 0})"></span></span>{/if}
@@ -267,6 +293,13 @@
       {#if t.state === 'done' && t.kind === 'extract' && t.dir}
         {@const dir = t.dir}
         <button class="btn sm ghost" onclick={() => app.reveal(dir)}><FolderOpen size={13} />打开文件夹</button>
+      {:else if pendingImport}
+        {#if t.output || t.dir}
+          <button class="btn sm ghost" onclick={() => app.reveal((t.output || t.dir)!)}><FolderOpen size={13} />打开文件夹</button>
+        {/if}
+        <button class="btn sm solid" disabled={!!working || app.game?.running || !app.game?.installed} title={app.game?.running ? '请先退出游戏再点击导入' : '自动解压导入 Mod 库并启用'} onclick={() => importCommunityTask(t)}>
+          {working === t.taskId ? '导入中…' : '一键导入'}
+        </button>
       {:else if t.state === 'done' && t.kind === 'pack' && t.output}
         <button class="btn sm ghost" onclick={()=>app.reveal(t.output!)}><FolderOpen size={13}/>查看 VPK</button>
       {:else if gone && t.workshopId}
@@ -452,6 +485,7 @@
           {#if spark}<path class="area" d={spark.area} /><path class="line" d={spark.line} />{/if}
         </svg>
       </div>
+      <SafehouseTip variant="bar" intervalMs={9000} />
     {/if}
     {#if downloads.busy}<span class="overall" class:indet={downloads.overall === null} transition:fade={{ duration: 150 }}><span style:transform="scaleX({downloads.overall ?? 0})"></span></span>{/if}
   </header>

@@ -1,14 +1,16 @@
 import fs from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 import tls from 'node:tls';
-import { randomUUID, X509Certificate } from 'node:crypto';
+import { createHash, randomUUID, X509Certificate } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import lockfile from 'proper-lockfile';
 import { PlatformError } from '../errors.mjs';
+import { extractTarGz } from '../utils/targz.mjs';
 import manifest from './steampp-manifest.json' with { type: 'json' };
 import imageRoute from './image-route.json' with { type: 'json' };
 
@@ -36,7 +38,7 @@ async function atomic(file, value) {
   finally { await fs.unlink(temp).catch(() => {}); }
 }
 export class CommunityAcceleration {
-  constructor({ dataDir, emit = () => {}, bundle = path.join(root, 'vendor/steampp', manifest.version), supported = process.platform === 'win32' } = {}) {
+  constructor({ dataDir, emit = () => {}, bundle = path.join(root, 'vendor/steampp', manifest.version), supported = process.platform === 'win32', fetch: fetchImpl = globalThis.fetch } = {}) {
     this.folder = path.resolve(dataDir, 'community');
     this.runtime = path.join(this.folder, `steampp-${manifest.version}`);
     this.plugin = path.join(this.runtime, 'AppData/Plugins/Accelerator');
@@ -44,7 +46,7 @@ export class CommunityAcceleration {
     this.stateFile = path.join(this.folder, 'state.json');
     this.hostsBackup = path.join(this.folder, 'hosts-before.txt');
     this.hostsFile = path.join(process.env.WINDIR ?? 'C:/Windows', 'System32/drivers/etc/hosts');
-    this.bundle = bundle; this.supported = supported; this.emit = emit;
+    this.bundle = bundle; this.supported = supported; this.emit = emit; this.fetchImpl = fetchImpl;
     this.state = { version: 1, enabled: false, consent: 0, phase: 'off' };
     this.phase = 'off'; this.message = ''; this.ca = ''; this.active = false; this.queue = Promise.resolve();
     this.ready = this.load().catch(e => { this.configError = e; this.update('error', '社区加速配置读取失败，原文件已保留。'); });
@@ -72,9 +74,15 @@ export class CommunityAcceleration {
   update(phase, message = '') { this.phase = phase; this.message = message; this.emit({ type: 'community_acceleration', status: this.view() }); }
   view() { return { supported: this.supported && !this.configError, version: manifest.version, enabled: this.state.enabled, active: this.active,
     phase: this.phase, message: this.message, consentRequired: this.state.consent !== 1,
-    installed: !!this.installed, folder: this.folder, recoveryRequired: this.phase === 'recovery',
+    installed: !!this.installed, bundled: !!this.bundled, componentBytes: manifest.componentBytes || 0,
+    folder: this.folder, recoveryRequired: this.phase === 'recovery',
     sites: { steam: this.active ? 'accelerated' : 'normal', steamImages: this.active ? 'accelerated' : 'normal', gamemaps: 'normal' } }; }
-  async status() { await this.ready; this.installed = await exists(path.join(this.runtime, 'flare-component.json')); return this.view(); }
+  async status() {
+    await this.ready;
+    this.installed = await exists(path.join(this.runtime, 'flare-component.json'));
+    this.bundled = await exists(path.join(this.bundle, 'Steam++.exe'));
+    return this.view();
+  }
   async windows(action, args = []) {
     const env = { ...process.env }; delete env.PSModulePath; // Do not load PowerShell 7 modules into Windows PowerShell 5.
     const shell = path.join(process.env.WINDIR ?? 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -109,19 +117,201 @@ export class CommunityAcceleration {
     try { await this.load(); } catch (e) { await this.unlock(); throw e; }
   }
   async unlock() { const release = this.release; this.release = null; await release?.(); }
+  async downloadAndExtractComponent(stage) {
+    const url = (process.env.MATCHA_STEAMPP_COMPONENT_URL || manifest.componentUrl || '').trim();
+    const expectedSha = String(manifest.componentSha256 || '').trim().toLowerCase();
+    if (!url || !/^[0-9a-f]{64}$/.test(expectedSha)) {
+      fail('acceleration_component_missing', '未配置 Steam++ 按需组件源，请更新至最新官方版本。');
+    }
+
+    await fs.mkdir(this.folder, { recursive: true });
+    const partFile = path.join(this.folder, `steampp-${manifest.version}-win-x64.tar.gz.part`);
+    await fs.unlink(partFile).catch(() => {});
+
+    const userAgent = `Matcha/${process.env.MATCHA_APP_VERSION || '1.0.9'}`;
+    const chunkSize = 4 * 1024 * 1024;
+    const concurrency = 6;
+    const fetchFn = this.fetchImpl || globalThis.fetch;
+
+    const formatSpd = (bps) => {
+      if (!bps || bps <= 0) return '';
+      return ` · ${(bps / (1024 * 1024)).toFixed(1)} MiB/s`;
+    };
+
+    this.update('starting', '首次启用：正在连接加速组件高速节点（仅首次按需下载一次）…');
+
+    let supportsRange = false;
+    let totalBytes = Number(manifest.componentBytes) || 0;
+    try {
+      const probe = await fetchFn(url, {
+        method: 'GET',
+        headers: { Range: 'bytes=0-0', 'user-agent': userAgent },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(12000),
+      });
+      if (probe.status === 206) {
+        const cr = probe.headers.get('content-range') || '';
+        const m = cr.match(/\/(\d+)\s*$/);
+        const len = m ? Number(m[1]) : 0;
+        if (len > chunkSize) {
+          supportsRange = true;
+          totalBytes = len;
+        }
+      }
+      await probe.body?.cancel?.().catch(() => {});
+    } catch {
+      // fall back cleanly to single stream
+    }
+
+    let downloaded = 0;
+    let lastUiAt = 0;
+    let winStart = performance.now();
+    let winBytes = 0;
+    let speedBps = 0;
+
+    const onChunkBytes = (n) => {
+      if (this.closing) fail('acceleration_closing', 'Matcha 正在退出。');
+      downloaded += n;
+      winBytes += n;
+      const now = performance.now();
+      if (now - winStart >= 350) {
+        speedBps = Math.round((winBytes * 1000) / (now - winStart));
+        winStart = now;
+        winBytes = 0;
+      }
+      if (now - lastUiAt >= 180) {
+        lastUiAt = now;
+        const pct = totalBytes > 0 ? Math.min(99, Math.round((downloaded / totalBytes) * 100)) : 0;
+        this.update('starting', `首次启用：正在下载 Steam++ 加速组件 ${pct}%${formatSpd(speedBps)}（仅需下载一次）…`);
+      }
+    };
+
+    try {
+      if (supportsRange && totalBytes > 0) {
+        const fh = await fs.open(partFile, 'w+');
+        try {
+          await fh.truncate(totalBytes);
+          const count = Math.ceil(totalBytes / chunkSize);
+          let nextIdx = 0;
+          const pullChunk = async (idx) => {
+            const start = idx * chunkSize;
+            const end = Math.min(totalBytes - 1, start + chunkSize - 1);
+            const expectedLen = end - start + 1;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (this.closing) fail('acceleration_closing', 'Matcha 正在退出。');
+              let written = 0;
+              try {
+                const res = await fetchFn(url, {
+                  method: 'GET',
+                  headers: { Range: `bytes=${start}-${end}`, 'user-agent': userAgent },
+                  redirect: 'follow',
+                  signal: AbortSignal.timeout(45000),
+                });
+                if (res.status !== 206 || !res.body) {
+                  await res.body?.cancel?.().catch(() => {});
+                  throw new Error(`HTTP ${res.status}`);
+                }
+                const reader = res.body.getReader();
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (!value?.byteLength) continue;
+                  const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+                  await fh.write(buf, 0, buf.length, start + written);
+                  written += buf.length;
+                  onChunkBytes(buf.length);
+                }
+                if (written !== expectedLen) throw new Error(`分段未完整 (${written}/${expectedLen})`);
+                return;
+              } catch (e) {
+                if (written > 0) downloaded = Math.max(0, downloaded - written);
+                if (this.closing || attempt === 2) throw e;
+              }
+            }
+          };
+          await Promise.all(
+            Array.from({ length: Math.min(concurrency, count) }, async () => {
+              while (true) {
+                const i = nextIdx++;
+                if (i >= count) break;
+                await pullChunk(i);
+              }
+            }),
+          );
+          await fh.sync();
+        } finally {
+          await fh.close().catch(() => {});
+        }
+      } else {
+        const res = await fetchFn(url, {
+          headers: { 'user-agent': userAgent },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(180000),
+        });
+        if (!res.ok || !res.body) {
+          await res.body?.cancel?.().catch(() => {});
+          fail('acceleration_component_download', `下载 Steam++ 加速组件失败（HTTP ${res.status}），请稍后重试。`);
+        }
+        const cl = Number(res.headers.get('content-length')) || 0;
+        if (cl > 0) totalBytes = cl;
+        const out = createWriteStream(partFile);
+        const reader = res.body.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value?.byteLength) continue;
+            const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            if (!out.write(buf)) {
+              await new Promise((resolve, reject) => {
+                out.once('drain', resolve);
+                out.once('error', reject);
+              });
+            }
+            onChunkBytes(buf.length);
+          }
+        } finally {
+          await new Promise((resolve) => out.end(resolve));
+        }
+      }
+
+      this.update('starting', '正在校验 Steam++ 组件 SHA-256 完整性与数字签名…');
+      const hasher = createHash('sha256');
+      for await (const chunk of createReadStream(partFile, { highWaterMark: 1024 * 1024 })) {
+        hasher.update(chunk);
+      }
+      const actualSha = hasher.digest('hex').toLowerCase();
+      if (actualSha !== expectedSha) {
+        fail('acceleration_component_hash', 'Steam++ 加速组件 SHA-256 校验未通过，已自动拦截，请重新尝试。');
+      }
+
+      this.update('starting', '正在高速解压部署 Steam++ 加速引擎…');
+      await fs.mkdir(stage, { recursive: true });
+      await extractTarGz(partFile, stage);
+    } catch (e) {
+      if (e instanceof PlatformError) throw e;
+      fail('acceleration_component_download', `下载或部署 Steam++ 组件失败：${e?.message || e}`);
+    } finally {
+      await fs.unlink(partFile).catch(() => {});
+    }
+  }
   async prepare() {
     const marker = path.join(this.runtime, 'flare-component.json');
     if (await exists(marker)) { await this.windows('verify'); this.installed = true; return; }
-    if (!await exists(path.join(this.bundle, 'Steam++.exe'))) fail('acceleration_component_missing', '随包的 Steam++ 组件缺失，请从完整的 Matcha 文件夹启动。');
     // Windows scanners can retain executable-directory handles. Publish a ready marker
-    // after copying and signature validation; never rename a populated runtime directory.
+    // after copying/extracting and signature validation; never rename a populated runtime directory.
     const stage = this.runtime;
     await fs.mkdir(stage, { recursive: true });
-    // Copy only executable resources; each PC generates its own certificate and data.
-    for (const name of ['Steam++.exe', 'Steam++.exe.config', 'assemblies', 'dotnet', 'native']) {
-      await fs.cp(path.join(this.bundle, name), path.join(stage, name), { recursive: true, force: true });
+    if (await exists(path.join(this.bundle, 'Steam++.exe'))) {
+      // Copy only executable resources; each PC generates its own certificate and data.
+      for (const name of ['Steam++.exe', 'Steam++.exe.config', 'assemblies', 'dotnet', 'native']) {
+        await fs.cp(path.join(this.bundle, name), path.join(stage, name), { recursive: true, force: true });
+      }
+      await fs.cp(path.join(this.bundle, 'modules/Accelerator'), path.join(stage, 'modules/Accelerator'), { recursive: true, force: true });
+      this.bundled = true;
+    } else {
+      await this.downloadAndExtractComponent(stage);
     }
-    await fs.cp(path.join(this.bundle, 'modules/Accelerator'), path.join(stage, 'modules/Accelerator'), { recursive: true, force: true });
     await fs.mkdir(path.join(stage, 'AppData/Settings'), { recursive: true });
     await this.windows('verify');
     await atomic(marker, { version: manifest.version });

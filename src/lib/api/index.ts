@@ -43,8 +43,15 @@ export interface Snapshot {
   /** 后端持久化的服务器合集；兼容旧服务时暂存在本机 */
   serverLayout?: ServerLayout;
 }
+export interface HeartbeatReply {
+  changed: boolean;
+  checkedAt?: string;
+  game?: { running: boolean; pid?: number; startedAt?: string };
+  tasks?: ModTask[];
+}
 export const api = {
   loadSnapshot: () => call<Snapshot>('snapshot'),
+  heartbeat: () => call<HeartbeatReply>('heartbeat'),
   /** 主页玩家卡片：本机最近登录的 Steam 账号；找不到账号时 profile 为 null（见 docs/steam-profile-handoff.md） */
   steamProfile: () => call<{ profile: SteamProfile | null }>('steam-profile'),
   libraryPreview: (id: string, enabled: boolean) => call<NativeLibraryPlan>('library-preview', { id, enabled }),
@@ -143,11 +150,14 @@ export const api = {
   workshopOpen: (id?: string) => call('workshop-open', { id }),
   workshopDownload: (ids: string[]) => call<{ taskIds: string[] }>('workshop-download', { ids }, true),
   communityDownloadsDir: () => call<{ path: string }>('community-downloads-dir'),
+  communityRangeProbe: (params: { url: string; start: number; end: number; timeoutMs?: number }) =>
+    call<{ status: number; bytes: number; ttfbMs: number; elapsedMs: number; route: string }>('community-range-probe', params),
   communityDownload: (params: {
     id: string;
     title: string;
     mapTitle?: string;
     downloadUrl: string;
+    downloadUrlAlt?: string;
     fileName: string;
     expectedSize?: number;
     sha256?: string;
@@ -161,6 +171,8 @@ export const api = {
   taskResume: (taskId: string) => call<ModTask>('task-resume', { taskId }),
   /** 只删 done / failed / canceled；按回执里的 removed 移除行 */
   taskRemove: (taskIds: string[]) => call<{ removed: string[] }>('task-remove', { taskIds }),
+  /** 社区地图在游戏运行中下载完跳过自动导入后，退出游戏一键补导并启用 */
+  importCommunityDownload: (taskId: string) => call<{ modId: string | null; imported: string[] }>('community-import-download', { taskId }, true),
   downloadSettingsGet: () => call<DownloadSettings>('download-settings-get'),
   /** 可以只传一个字段；返回保存后的完整设置 */
   downloadSettingsSet: (patch: Partial<DownloadSettings>) => call<DownloadSettings>('download-settings-set', { ...patch }),

@@ -120,6 +120,9 @@ async function checkMatchamodsEndpoint(current, endpoint, httpFetch) {
     portableUrl: d.portable_url || '',
     sha256: typeof d.sha256 === 'string' ? d.sha256 : '',
     fileSizeBytes: Number(d.file_size_bytes) || 0,
+    patchUrl: typeof d.patch_url === 'string' ? d.patch_url : '',
+    patchSha256: typeof d.patch_sha256 === 'string' ? d.patch_sha256 : '',
+    patchSizeBytes: Number(d.patch_size_bytes) || 0,
     notes: typeof d.notes === 'string' ? d.notes.slice(0, 16000) : '',
     publishedAt: d.published_at || '',
     source: 'matchamods',
@@ -136,8 +139,8 @@ export async function checkUpdate(current, repository, fetchFn = globalThis.fetc
     ].filter(Boolean);
     for (const ep of endpoints) {
       try {
-        // Prefer direct system fetch for our own matchamods.com / localhost control plane
-        return await checkMatchamodsEndpoint(current, ep, globalThis.fetch);
+        // Use injected smart route fetcher (auto-optimized between domestic direct & local proxy)
+        return await checkMatchamodsEndpoint(current, ep, fetchFn || globalThis.fetch);
       } catch {
         // try next authoritative endpoint before falling back to our own fork
       }

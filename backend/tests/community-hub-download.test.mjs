@@ -78,6 +78,7 @@ test('community download persists 4 MiB completed chunks across interruption and
           fileName: 'hub_204.vpk',
           expectedSize: totalSize,
           sha256,
+          maxChunkRetries: 0,
         },
         makeCtx(),
         { downloadRoot: root, fetchImpl: fakeFetch },
@@ -134,6 +135,83 @@ test('community download persists 4 MiB completed chunks across interruption and
     );
     assert.equal(cached.done, totalSize);
     assert.equal(requestedRanges.length, 0);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('community download automatically retries transient chunk failure and switches to downloadUrlAlt seamlessly', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'matcha-hub-failover-'));
+  const totalSize = 10 * 1024 * 1024;
+  const payload = randomBytes(totalSize);
+  const sha256 = createHash('sha256').update(payload).digest('hex');
+
+  const hitHosts = [];
+  const fakeFetch = async (url, opts = {}) => {
+    const host = new URL(url).hostname;
+    const rangeHeader = opts.headers?.Range || opts.headers?.range || '';
+    const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader);
+    assert.ok(m);
+    const start = Number(m[1]);
+    const end = Math.min(totalSize - 1, Number(m[2]));
+    hitHosts.push(`${host}:${start}-${end}`);
+
+    if (start === 0 && end === 0) {
+      return {
+        status: 206,
+        ok: true,
+        headers: new Map([['content-range', `bytes 0-0/${totalSize}`]]),
+        body: { cancel: async () => {} },
+      };
+    }
+
+    // Primary CDN throws 503 on chunk #1 (4MiB..8MiB-1); backup R2 URL succeeds!
+    if (host === 'dl.matchamods.com' && start === 4 * 1024 * 1024) {
+      return {
+        status: 503,
+        ok: false,
+        headers: new Map(),
+        body: { cancel: async () => {} },
+      };
+    }
+
+    const slice = payload.subarray(start, end + 1);
+    return {
+      status: 206,
+      ok: true,
+      headers: new Map([
+        ['content-range', `bytes ${start}-${end}/${totalSize}`],
+        ['content-length', String(slice.length)],
+      ]),
+      body: Readable.from([slice]),
+    };
+  };
+
+  try {
+    const res = await downloadCommunityMod(
+      {
+        id: '209',
+        title: '广州增城',
+        mapTitle: '广州增城',
+        downloadUrl: 'https://dl.matchamods.com/maps/209/v8.06/hub_209_ZengCheng_v8.06.zip',
+        downloadUrlAlt: 'https://r2-backup.matchamods.com/maps/209/v8.06/hub_209_ZengCheng_v8.06.zip?sig=ok',
+        fileName: 'hub_209_ZengCheng_v8.06.zip',
+        expectedSize: totalSize,
+        sha256,
+      },
+      {
+        signal: new AbortController().signal,
+        progress: () => {},
+        takeBytes: async (n) => n,
+        commit: async (fn) => fn(),
+      },
+      { downloadRoot: root, fetchImpl: fakeFetch },
+    );
+
+    assert.equal(res.done, totalSize);
+    assert.ok(hitHosts.some((h) => h.startsWith('r2-backup.matchamods.com:')));
+    const saved = await fs.readFile(res.output);
+    assert.equal(Buffer.compare(saved, payload), 0);
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

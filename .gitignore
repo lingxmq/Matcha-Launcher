@@ -29,6 +29,7 @@ auth.json
 # Third-party application payloads; keep manifests, notices and fetch scripts.
 /vendor/l4n/
 /vendor/steampp/
+/vendor/pi-coding-agent/
 /vendor/dxvk/**/*.dll
 /vendor/dxvk/**/*.gz
 

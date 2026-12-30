@@ -36,6 +36,13 @@
   <h2>启动器</h2>
   <div class="card">
     <div class="line">
+      <div class="lt"><b>进入服务器页默认视图</b><span class="sub">进入「服务器」页时默认打开经典千服纯列表或 3D 篝火营地</span></div>
+      <div class="seg" role="radiogroup" aria-label="进入服务器页默认视图">
+        <button role="radio" aria-checked={prefs.serverDefaultView === 'classic'} class:on={prefs.serverDefaultView === 'classic'} onclick={() => { prefs.serverDefaultView = 'classic'; prefs.serverViewPrompted = true; }}>经典千服</button>
+        <button role="radio" aria-checked={prefs.serverDefaultView === 'camp'} class:on={prefs.serverDefaultView === 'camp'} onclick={() => { prefs.serverDefaultView = 'camp'; prefs.serverViewPrompted = true; }}>3D 篝火营地</button>
+      </div>
+    </div>
+    <div class="line">
       <div class="lt"><b>启动游戏后</b>{#if prefs.afterLaunch === 'minimize'}<span class="sub">游戏退出后恢复窗口</span>{/if}</div>
       <div class="seg" role="radiogroup" aria-label="启动游戏后">
         <button role="radio" aria-checked={prefs.afterLaunch === 'keep'} class:on={prefs.afterLaunch === 'keep'} onclick={() => (prefs.afterLaunch = 'keep')}>保持窗口</button>

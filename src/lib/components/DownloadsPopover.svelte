@@ -14,7 +14,7 @@
   import History from '@lucide/svelte/icons/history';
   import Gauge from '@lucide/svelte/icons/gauge';
   import { app, mib } from '../stores/app.svelte';
-  import { downloads, endAt, ended, ratio, size, streaming, taskLine, webAt, webEnded, webSized } from '../stores/downloads.svelte';
+  import { downloads, endAt, ended, needsCommunityImport, ratio, size, streaming, taskLine, webAt, webEnded, webSized } from '../stores/downloads.svelte';
   import { transfer, left, when, type Rate } from '../stores/transfer.svelte';
   import type { BrowserDownload } from '../browser/browser.svelte';
   import { trail, toModCreators, CREATOR_LABEL } from '../browser/trail';
@@ -110,6 +110,30 @@
     app.downloadsOpen = false;
     app.focusMod = modId;
     app.route = 'mods';
+  }
+
+  async function quickImportCommunity(t: ModTask) {
+    if (working) return;
+    if (app.game?.running) {
+      app.toast('请先退出求生之路 2 游戏，再点击导入');
+      return;
+    }
+    working = t.taskId;
+    try {
+      const res = await api.importCommunityDownload(t.taskId);
+      await app.refresh();
+      app.notify({
+        kind: 'ok',
+        title: '地图已导入并启用',
+        text: `「${t.title}」已自动解压并启用（共 ${res.imported.length} 个 VPK），进游戏即可游玩`,
+        modId: res.modId ?? undefined,
+        actions: res.modId ? [{ label: '查看', run: () => viewMod(res.modId!) }] : [],
+      });
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      working = '';
+    }
   }
 
   async function quickImportWeb(d: BrowserDownload) {
@@ -366,10 +390,15 @@
 
               {#each recentTasks as t (t.taskId)}
                 {@const mod = t.modId ? app.mod(t.modId) : undefined}
-                <div class="dl-item" class:err={t.state === 'failed'}>
+                {@const pendingImport = needsCommunityImport(t)}
+                <div class="dl-item" class:err={t.state === 'failed'} class:warn-item={pendingImport}>
                   <span class="thumb">
                     {#if mod}<ModThumb {mod} />{:else}<Download size={14} />{/if}
-                    {#if t.state === 'done'}<i class="ok-dot"><Check size={9} strokeWidth={3} /></i>{/if}
+                    {#if pendingImport}
+                      <i class="ok-dot warn-dot" title={t.warning || '尚未导入游戏'}>!</i>
+                    {:else if t.state === 'done'}
+                      <i class="ok-dot"><Check size={9} strokeWidth={3} /></i>
+                    {/if}
                   </span>
                   <div class="meta">
                     <div class="row-1">
@@ -377,7 +406,7 @@
                       {#if ended(t)}<span class="tm mono">{when(endAt(t))}</span>{/if}
                     </div>
                     <div class="row-2">
-                      <span class="st">{taskLine(t)}</span>
+                      <span class="st" class:st-warn={pendingImport} title={t.warning || undefined}>{taskLine(t)}</span>
                     </div>
                   </div>
                   <div class="row-ops">
@@ -390,7 +419,16 @@
                         <FolderOpen size={13} />
                       </button>
                     {/if}
-                    {#if t.state === 'done' && t.modId}
+                    {#if pendingImport}
+                      <button
+                        class="pill-act pill-warn"
+                        disabled={!!working || app.game?.running || !app.game?.installed}
+                        title={app.game?.running ? '请先退出游戏后再点击导入' : '自动解压导入 Mod 库并启用'}
+                        onclick={() => quickImportCommunity(t)}
+                      >
+                        {working === t.taskId ? '导入中' : '导入'}
+                      </button>
+                    {:else if t.state === 'done' && t.modId}
                       <button class="pill-act" onclick={() => viewMod(t.modId!)}>查看</button>
                     {:else if t.state === 'failed' || t.state === 'canceled'}
                       <button class="ic-act" title="重试" onclick={() => app.retryTask(t.taskId)}><RotateCcw size={13} /></button>
@@ -836,6 +874,24 @@
   }
   .pill-act:hover:not(:disabled) {
     background: #6ee7b7;
+  }
+  .warn-dot {
+    background: #f59e0b !important;
+    color: #1c1917 !important;
+    font-style: normal;
+    font-weight: 800;
+    font-size: 10px;
+    line-height: 1;
+  }
+  .st-warn {
+    color: #fbbf24 !important;
+  }
+  .pill-act.pill-warn {
+    background: #f59e0b;
+    color: #1c1917;
+  }
+  .pill-act.pill-warn:hover:not(:disabled) {
+    background: #fbbf24;
   }
 
   .empty-box {

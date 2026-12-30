@@ -1,4 +1,7 @@
 // 开源薄壳客户端社区 API 适配层（零密钥，所有鉴权、验证码与限时防盗链签票均在服务端完成）
+import { call, desktop } from './bridge';
+
+export const OFFICIAL_QQ_GROUP = '1058075558';
 
 export interface HubPreviewSlide {
   url: string;
@@ -57,6 +60,10 @@ export interface HubSearchPage {
   page_size: number;
 }
 
+export const MIN_HUB_PAGE_SIZE = 8;
+export const MAX_HUB_PAGE_SIZE = 48;
+export const DEFAULT_HUB_PAGE_SIZE = 24;
+
 export interface HubQuery {
   q: string;
   category: string;
@@ -67,6 +74,7 @@ export interface HubQuery {
   no_dependency?: boolean;
   sort_by: 'hot_score' | 'rank_score' | 'valid_download_count' | 'updated_at';
   page: number;
+  page_size?: number;
 }
 
 export interface PublicAuthorBadge {
@@ -294,6 +302,71 @@ export function isAuthInvalidError(err: unknown): boolean {
   return e.status === 401 || e.status === 403 || e.code === 401 || e.code === 403;
 }
 
+const directCoverCache = new Map<string, string>();
+
+interface DirectHttpReply {
+  status: number;
+  ok: boolean;
+  contentType: string;
+  route?: 'direct' | 'proxy';
+  text?: string;
+  dataUrl?: string;
+}
+
+async function fetchViaSmartRouter(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  rawBody?: string,
+): Promise<{ status: number; ok: boolean; text: string }> {
+  const res = await call<DirectHttpReply>('community-http', {
+    url,
+    method,
+    headers,
+    body: rawBody,
+    responseType: 'text',
+    timeoutMs: 12000,
+  });
+  return { status: res.status, ok: res.ok, text: res.text ?? '' };
+}
+
+/**
+ * 当玩家本机挂了故障系统代理（导致 WebView2 原生 <img> 加载封面图 502/超时）时，
+ * 自动通过后端全局智能选路通道（已自动优选直连或可用代理）拉取封面 DataURL，确保封面永不裂图。
+ */
+export async function recoverCoverOnProxyError(ev: Event): Promise<void> {
+  if (!desktop) return;
+  const img = ev.currentTarget as HTMLImageElement | null;
+  if (!img || img.dataset.directRetried === '1') return;
+  const rawSrc = img.currentSrc || img.getAttribute('src') || '';
+  if (!/^https?:\/\/([a-z0-9-]+\.)*matchamods\.com\//i.test(rawSrc)) return;
+  img.dataset.directRetried = '1';
+
+  const cached = directCoverCache.get(rawSrc);
+  if (cached) {
+    img.src = cached;
+    return;
+  }
+  try {
+    const res = await call<DirectHttpReply>('community-http', {
+      url: rawSrc,
+      method: 'GET',
+      responseType: 'dataUrl',
+      timeoutMs: 10000,
+    });
+    if (res.ok && res.dataUrl) {
+      if (directCoverCache.size >= 120) {
+        const oldest = directCoverCache.keys().next().value;
+        if (oldest) directCoverCache.delete(oldest);
+      }
+      directCoverCache.set(rawSrc, res.dataUrl);
+      img.src = res.dataUrl;
+    }
+  } catch {
+    // keep default fallback background if offline
+  }
+}
+
 async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: unknown; auth?: boolean } = {},
@@ -303,33 +376,52 @@ async function apiRequest<T>(
   const tok = getCommunityToken();
   if (tok && options.auth !== false) headers['Authorization'] = `Bearer ${tok}`;
 
-  const res = await fetch(`${communityApiBase()}${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const url = `${communityApiBase()}${path}`;
+  const method = options.method ?? 'GET';
+  const rawBody = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+
+  let status = 0;
+  let ok = false;
+  let rawText = '';
+
+  if (desktop) {
+    // 桌面版统一走全局智能选路通道（自动择优国内直连 vs 本机代理 + 故障秒切，零等待系统坏代理超时）
+    const smartRes = await fetchViaSmartRouter(url, method, headers, rawBody);
+    status = smartRes.status;
+    ok = smartRes.ok;
+    rawText = smartRes.text;
+  } else {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: rawBody,
+    });
+    status = res.status;
+    ok = res.ok;
+    rawText = await res.text();
+  }
 
   let envelope: { code?: number; msg?: string; detail?: unknown; data?: T } | null = null;
   try {
-    envelope = await res.json();
+    envelope = rawText ? JSON.parse(rawText) : null;
   } catch {
     envelope = null;
   }
 
-  if (!res.ok) {
+  if (!ok) {
     const detailMsg =
       (typeof envelope?.msg === 'string' && envelope.msg) ||
       (typeof envelope?.detail === 'string' && envelope.detail) ||
-      `社区服务连接失败 (HTTP ${res.status})`;
+      `社区服务连接失败 (HTTP ${status})`;
     const err = new Error(detailMsg) as Error & { status?: number; code?: number };
-    err.status = res.status;
-    err.code = typeof envelope?.code === 'number' ? envelope.code : res.status;
+    err.status = status;
+    err.code = typeof envelope?.code === 'number' ? envelope.code : status;
     throw err;
   }
 
   if (!envelope || envelope.code !== 200) {
     const err = new Error(envelope?.msg || '请求失败') as Error & { status?: number; code?: number };
-    err.status = res.status;
+    err.status = status;
     err.code = envelope?.code;
     throw err;
   }
@@ -346,9 +438,13 @@ export async function browseCommunityMods(query: HubQuery): Promise<HubSearchPag
   if (query.has_r2_mirror !== undefined) params.set('has_r2_mirror', String(query.has_r2_mirror));
   if (query.has_chinese !== undefined) params.set('has_chinese', String(query.has_chinese));
   if (query.no_dependency !== undefined) params.set('no_dependency', String(query.no_dependency));
+  const rawSize = Number(query.page_size ?? DEFAULT_HUB_PAGE_SIZE);
+  const safeSize = Number.isFinite(rawSize)
+    ? Math.min(MAX_HUB_PAGE_SIZE, Math.max(MIN_HUB_PAGE_SIZE, Math.trunc(rawSize)))
+    : DEFAULT_HUB_PAGE_SIZE;
   params.set('sort_by', query.sort_by);
   params.set('page', String(query.page));
-  params.set('page_size', '20');
+  params.set('page_size', String(safeSize));
   const { data } = await apiRequest<HubSearchPage>(`/api/v1/mods?${params.toString()}`);
   return data;
 }
@@ -356,6 +452,25 @@ export async function browseCommunityMods(query: HubQuery): Promise<HubSearchPag
 export async function fetchCommunityModDetail(modId: number): Promise<HubModDetail> {
   const { data } = await apiRequest<HubModDetail>(`/api/v1/mods/${modId}`);
   return data;
+}
+
+export interface MapRequestSubmitResult {
+  already_exists: boolean;
+  merged: boolean;
+  existing_mod_id: number | null;
+  existing_title_zh: string | null;
+  workshop_id: string | null;
+  keyword: string | null;
+  request_id: number | null;
+  request_count: number;
+  status: string;
+}
+
+export async function submitCommunityMapRequest(rawInput: string, note?: string) {
+  return apiRequest<MapRequestSubmitResult>('/api/v1/mods/requests', {
+    method: 'POST',
+    body: { raw_input: rawInput, note: note?.trim() || undefined },
+  });
 }
 
 export async function toggleModFavorite(modId: number) {
@@ -646,4 +761,36 @@ export async function markCommunityNotificationsRead(payload: {
     body: payload,
   });
   return data.unread;
+}
+
+/* ---------- 云端热更新服务器玩法标签与合作群服字典 ---------- */
+export interface ServerNativeTagPreset {
+  tag: string;
+  label: string;
+  camp_label?: string | null;
+  mode?: string | null;
+}
+
+export interface PartnerServerPreset {
+  id: string;
+  label: string;
+  keywords: string[];
+  ips: string[];
+  tags: string[];
+  qq_group?: string;
+  note?: string;
+  badge?: string;
+  sort?: number;
+}
+
+export interface ServerPresetsPayload {
+  version: number;
+  updated_at: string;
+  native_tags: ServerNativeTagPreset[];
+  partner_servers: PartnerServerPreset[];
+}
+
+export async function fetchServerPresets(): Promise<ServerPresetsPayload> {
+  const { data } = await apiRequest<ServerPresetsPayload>('/api/v1/client/server-presets');
+  return data;
 }

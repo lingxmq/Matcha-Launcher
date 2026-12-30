@@ -12,6 +12,7 @@
   import Download from '@lucide/svelte/icons/download';
   import Pencil from '@lucide/svelte/icons/pencil';
   import Lock from '@lucide/svelte/icons/lock';
+  import Search from '@lucide/svelte/icons/search';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
   import RichCommentText from '../components/RichCommentText.svelte';
   import {
@@ -33,12 +34,37 @@
   let loading = $state(false);
   let error = $state('');
   let activeTab = $state<'uploaded' | 'favorites' | 'comments'>('uploaded');
+  let modFilter = $state('');
+  let modPage = $state(1);
+  const PAGE_SIZE = 24;
   let reqSeq = 0;
 
   const isSelf = $derived(
     !!communityAccount.user && !!space && communityAccount.user.user_id === space.user_id,
   );
   const returnLabel = $derived(communityAccount.viewingUser?.returnLabel || '返回上一页');
+
+  const currentModList = $derived.by(() => {
+    if (!space) return [];
+    const src = activeTab === 'uploaded' ? space.uploaded_mods : space.favorite_mods;
+    const kw = modFilter.trim().toLowerCase();
+    if (!kw) return src;
+    return src.filter((m) =>
+      `${m.title_zh} ${m.title_en ?? ''} ${m.author_name ?? ''}`.toLowerCase().includes(kw),
+    );
+  });
+  const totalModPages = $derived(Math.max(1, Math.ceil(currentModList.length / PAGE_SIZE)));
+  const pagedMods = $derived.by(() => {
+    const safePage = Math.min(modPage, totalModPages);
+    const start = (safePage - 1) * PAGE_SIZE;
+    return currentModList.slice(start, start + PAGE_SIZE);
+  });
+
+  function switchTab(tab: 'uploaded' | 'favorites' | 'comments') {
+    activeTab = tab;
+    modFilter = '';
+    modPage = 1;
+  }
 
   async function loadTarget() {
     const target = communityAccount.viewingUser;
@@ -55,6 +81,8 @@
         : await fetchUserPublicProfileByName(target.nickname || '');
       if (id !== reqSeq) return;
       space = data;
+      modFilter = '';
+      modPage = 1;
       if (data.uploaded_mods.length > 0) activeTab = 'uploaded';
       else if (data.recent_comments.length > 0) activeTab = 'comments';
       else activeTab = 'favorites';
@@ -179,7 +207,7 @@
             type="button"
             class="stat-cell"
             class:active={activeTab === 'uploaded'}
-            onclick={() => (activeTab = 'uploaded')}
+            onclick={() => switchTab('uploaded')}
           >
             <b class="mono">{space.stats.uploaded_count}</b>
             <span>投稿地图</span>
@@ -188,7 +216,7 @@
             type="button"
             class="stat-cell"
             class:active={activeTab === 'favorites'}
-            onclick={() => (activeTab = 'favorites')}
+            onclick={() => switchTab('favorites')}
           >
             <b class="mono">{space.stats.favorites_count}</b>
             <span>收藏地图</span>
@@ -197,7 +225,7 @@
             type="button"
             class="stat-cell"
             class:active={activeTab === 'comments'}
-            onclick={() => (activeTab = 'comments')}
+            onclick={() => switchTab('comments')}
           >
             <b class="mono">{space.stats.comments_count}</b>
             <span>排雷评价</span>
@@ -244,24 +272,36 @@
           <button
             type="button"
             class:on={activeTab === 'uploaded'}
-            onclick={() => (activeTab = 'uploaded')}
+            onclick={() => switchTab('uploaded')}
           >
-            <Upload size={14} />TA 投稿的地图 ({space.uploaded_mods.length})
+            <Upload size={14} />TA 投稿的地图 ({space.stats.uploaded_count})
           </button>
           <button
             type="button"
             class:on={activeTab === 'favorites'}
-            onclick={() => (activeTab = 'favorites')}
+            onclick={() => switchTab('favorites')}
           >
-            <Star size={14} />TA 收藏的地图 ({space.favorite_mods.length})
+            <Star size={14} />TA 收藏的地图 ({space.stats.favorites_count})
           </button>
           <button
             type="button"
             class:on={activeTab === 'comments'}
-            onclick={() => (activeTab = 'comments')}
+            onclick={() => switchTab('comments')}
           >
-            <MessageSquare size={14} />TA 的排雷评价 ({space.recent_comments.length})
+            <MessageSquare size={14} />TA 的排雷评价 ({space.stats.comments_count})
           </button>
+
+          {#if (activeTab === 'uploaded' && space.uploaded_mods.length > 12) || (activeTab === 'favorites' && space.favorite_mods.length > 12)}
+            <label class="up-filter-box">
+              <Search size={13} />
+              <input
+                type="text"
+                placeholder="筛选 TA 的地图…"
+                bind:value={modFilter}
+                oninput={() => (modPage = 1)}
+              />
+            </label>
+          {/if}
         </div>
 
         {#if activeTab === 'uploaded'}
@@ -269,18 +309,22 @@
             <div class="empty-mini">
               <p>该玩家暂未投稿发布三方战役地图</p>
             </div>
+          {:else if pagedMods.length === 0}
+            <div class="empty-mini">
+              <p>没有匹配「{modFilter}」的投稿地图</p>
+            </div>
           {:else}
             <div class="mod-grid">
-              {#each space.uploaded_mods as m, idx (m.id)}
+              {#each pagedMods as m, idx (m.id)}
                 <button
                   type="button"
                   class="mod-card"
-                  style:--delay="{60 + idx * 55}ms"
+                  style:--delay="{30 + Math.min(idx, 11) * 24}ms"
                   onclick={() => jumpToCommunityMod(m.id)}
                 >
                   <div class="mod-art">
                     {#if m.cover_url}<img src={m.cover_url} alt={m.title_zh} loading="lazy" />{/if}
-                    <span class="mod-ch">{m.chapters_count} 章节</span>
+                    {#if m.chapters_count > 0}<span class="mod-ch">{m.chapters_count} 章节</span>{/if}
                     <span class="mod-score mono"><ThumbsUp size={11} />{Math.round(m.rank_score * 100)}%</span>
                   </div>
                   <div class="mod-body">
@@ -294,24 +338,35 @@
                 </button>
               {/each}
             </div>
+            {#if totalModPages > 1}
+              <div class="up-pager">
+                <button type="button" class="glass-pill-btn subtle" disabled={modPage <= 1} onclick={() => (modPage = Math.max(1, modPage - 1))}>上一页</button>
+                <span class="muted mono">第 {Math.min(modPage, totalModPages)} / {totalModPages} 页 · 共 {currentModList.length} 张</span>
+                <button type="button" class="glass-pill-btn subtle" disabled={modPage >= totalModPages} onclick={() => (modPage = Math.min(totalModPages, modPage + 1))}>下一页</button>
+              </div>
+            {/if}
           {/if}
         {:else if activeTab === 'favorites'}
           {#if space.favorite_mods.length === 0}
             <div class="empty-mini">
               <p>该玩家暂无公开收藏的战役地图</p>
             </div>
+          {:else if pagedMods.length === 0}
+            <div class="empty-mini">
+              <p>没有匹配「{modFilter}」的收藏地图</p>
+            </div>
           {:else}
             <div class="mod-grid">
-              {#each space.favorite_mods as m, idx (m.id)}
+              {#each pagedMods as m, idx (m.id)}
                 <button
                   type="button"
                   class="mod-card"
-                  style:--delay="{60 + idx * 55}ms"
+                  style:--delay="{30 + Math.min(idx, 11) * 24}ms"
                   onclick={() => jumpToCommunityMod(m.id)}
                 >
                   <div class="mod-art">
                     {#if m.cover_url}<img src={m.cover_url} alt={m.title_zh} loading="lazy" />{/if}
-                    <span class="mod-ch">{m.chapters_count} 章节</span>
+                    {#if m.chapters_count > 0}<span class="mod-ch">{m.chapters_count} 章节</span>{/if}
                     <span class="mod-score mono"><ThumbsUp size={11} />{Math.round(m.rank_score * 100)}%</span>
                   </div>
                   <div class="mod-body">
@@ -327,6 +382,13 @@
                 </button>
               {/each}
             </div>
+            {#if totalModPages > 1}
+              <div class="up-pager">
+                <button type="button" class="glass-pill-btn subtle" disabled={modPage <= 1} onclick={() => (modPage = Math.max(1, modPage - 1))}>上一页</button>
+                <span class="muted mono">第 {Math.min(modPage, totalModPages)} / {totalModPages} 页 · 共 {currentModList.length} 张</span>
+                <button type="button" class="glass-pill-btn subtle" disabled={modPage >= totalModPages} onclick={() => (modPage = Math.min(totalModPages, modPage + 1))}>下一页</button>
+              </div>
+            {/if}
           {/if}
         {:else}
           {#if space.recent_comments.length === 0}
@@ -336,7 +398,7 @@
           {:else}
             <div class="cm-list">
               {#each space.recent_comments as cm, idx (cm.id)}
-                <div class="cm-item" style:--delay="{60 + idx * 50}ms">
+                <div class="cm-item" style:--delay="{30 + Math.min(idx, 11) * 24}ms">
                   <div class="cm-main">
                     <div class="cm-head">
                       <button type="button" class="cm-mod-link" onclick={() => jumpToCommunityMod(cm.mod_id)}>
@@ -377,6 +439,35 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+  .up-filter-box {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: rgb(6 14 11 / 0.45);
+    border: 1px solid rgb(255 255 255 / 0.14);
+    color: var(--fg-2);
+  }
+  .up-filter-box input {
+    width: 140px;
+    background: transparent;
+    border: 0;
+    outline: 0;
+    color: var(--fg);
+    font-size: 12.5px;
+  }
+  .up-pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid rgb(255 255 255 / 0.08);
   }
   .muted { color: var(--fg-3); font-size: 12px; }
   .emerald-txt { color: #6ee7b7; }

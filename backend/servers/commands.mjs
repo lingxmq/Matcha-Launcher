@@ -9,6 +9,7 @@ export function serverCommands(manager, changed) {
     ['server-state', () => manager.snapshot()],
     ['list-servers', () => manager.list()],
     ['discover-servers', p => manager.discovery.discover({ force: !!p?.force })],
+    ['cancel-discover-servers', () => manager.discovery.cancelDiscover()],
     ['probe-server-pings', p => manager.discovery.probeAddresses(p?.addresses)],
     ['inspect-server', p => manager.inspectAddress(p.address, p.connectAddr)],
     ['favorite-discovered-server', notify(p => manager.favoriteDiscovered(p))],

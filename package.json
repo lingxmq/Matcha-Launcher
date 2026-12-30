@@ -1,7 +1,7 @@
 {
   "name": "matcha",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -17,7 +17,11 @@
     "audio:build": "node scripts/build-mod-audio.mjs",
     "desktop:build": "node scripts/build-mod-audio.mjs --desktop && tauri build --no-bundle",
     "desktop:build:beta": "node scripts/build-mod-audio.mjs --desktop && tauri build --no-bundle --config src-tauri/tauri.beta.conf.json",
-    "desktop:package": "npm run desktop:build && node scripts/package-desktop.mjs"
+    "desktop:package": "npm run desktop:build && node scripts/package-desktop.mjs",
+    "desktop:installer": "node scripts/build-installer.mjs",
+    "desktop:steampp-component": "node scripts/build-steampp-component.mjs",
+    "release:pack": "node scripts/release-pack.mjs",
+    "release:upload": "node scripts/release-upload.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "5.3.0",

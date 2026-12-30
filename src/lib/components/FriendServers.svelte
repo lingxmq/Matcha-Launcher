@@ -15,25 +15,33 @@
   import { serverApi, type FriendServer } from '../api/servers';
   import { errorText } from '../api/bridge';
   import { app } from '../stores/app.svelte';
+  import { windowState } from '../stores/window-state.svelte';
   import { campaignOf } from '../maps';
   import { reduceMotion } from '../motion';
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
   let presence = $state<FriendServer[] | null>(null), loading = $state(false), error = $state('');
+  let lastRefreshedAt = 0;
   async function refresh() {
     if (loading) return;
     loading = true;
+    lastRefreshedAt = Date.now();
     // 出错时保留提示直到下一次成功，免得每 30 秒闪一次骨架
     try { presence = await serverApi.friends(); error = ''; }
     catch (e) { presence = null; error = errorText(e).replace(/ \[steam_(?:offline|friends_unavailable)\]$/, ''); }
     finally { loading = false; }
   }
   onMount(() => {
-    void refresh();
+    if (!windowState.suspended) void refresh();
     const timer = setInterval(() => {
-      if (!document.hidden && !app.confirmation && !app.busy) void refresh();
+      if (!windowState.suspended && !app.game?.running && !app.confirmation && !app.busy) void refresh();
     }, 30000);
     return () => { clearInterval(timer); open = false; };
+  });
+  $effect(() => {
+    if (!windowState.suspended && !app.game?.running && Date.now() - lastRefreshedAt > 30000) {
+      void refresh();
+    }
   });
   let root: HTMLDivElement, trigger: HTMLButtonElement, badge = $state<HTMLElement>();
   let rows = $state<FriendServer[]>([]), saving = $state(''), expanded = $state('');

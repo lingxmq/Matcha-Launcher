@@ -6,13 +6,14 @@
   import { theme } from '../theme/theme.svelte';
   import { carousel, homeImage, homeHasPhoto, setCarouselStage, decoded } from '../theme/carousel.svelte';
   import { prefs } from '../stores/prefs.svelte';
+  import { windowState } from '../stores/window-state.svelte';
 
   /** soft：始终用模糊的氛围底（助手独立窗口用） */
   let { soft = false }: { soft?: boolean } = $props();
   const home = $derived(!soft && app.route === 'home');
   const photo = $derived(home && homeHasPhoto());
-  // 动态壁纸只在主页播；游戏运行中或开了减弱动效时停在封面帧，不占显卡
-  const moving = $derived(photo && !!theme.video && !app.game?.running && !prefs.reduceMotion);
+  // 动态壁纸只在主页播；游戏运行中、收起托盘或开了减弱动效时停在封面帧，不占显卡
+  const moving = $derived(photo && !!theme.video && !app.game?.running && !prefs.reduceMotion && !windowState.suspended);
   const image = $derived(soft ? '' : homeImage());
   const ambient = $derived(carousel.ambient || theme.ambient);
 
@@ -78,10 +79,10 @@
           onload={(e) => ready(e, l.id)} onerror={() => broken(l.id)} ontransitionend={(e) => settled(e, l.id)} />
       {/each}
     </div>
-  {:else if !home && theme.look === 'wallpaper' && (theme.wallpaper || ambient)}
+  {:else if !home && theme.look === 'wallpaper' && (ambient || theme.wallpaper)}
     <div
       class="wp glass-scene"
-      style="background-image:url({theme.wallpaper || ambient});filter:blur({Math.round(1 + theme.veil * 7)}px) saturate(1.16);"
+      style="background-image:url({ambient || theme.wallpaper});{ambient ? '' : `filter:blur(${Math.round(1 + theme.veil * 7)}px) saturate(1.16);`}"
     ></div>
   {:else}
     <div class="wp sky"></div>

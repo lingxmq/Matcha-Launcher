@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::io;
-use tauri::{menu::{Menu, MenuItem}, tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent}, Manager};
+use tauri::{menu::{Menu, MenuItem}, tray::{TrayIconBuilder, MouseButton, MouseButtonState, TrayIconEvent}, Emitter, Manager};
 use winreg::{enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE}, RegKey};
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -46,7 +46,12 @@ pub fn behavior(_app: &tauri::AppHandle, cmd: &str, params: Option<&Value>) -> i
     Ok(json!({"closeToTray":true,"autostart":registered()?}))
 }
 pub fn show(app: &tauri::AppHandle) {
-    if let Some(main) = app.get_webview_window("main") { let _ = main.show(); let _ = main.unminimize(); let _ = main.set_focus(); }
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.unminimize();
+        let _ = main.set_focus();
+        let _ = main.emit_to("main", "matcha://window-visibility", serde_json::json!({"visible": true}));
+    }
 }
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let open = MenuItem::with_id(app,"show","显示 Matcha",true,None::<&str>)?;
@@ -57,4 +62,72 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     tray.on_menu_event(|app,e| match e.id.as_ref() { "show"=>show(app), "quit"=>app.exit(0), _=>{} })
         .on_tray_icon_event(|tray,e| if matches!(e,TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}) {show(tray.app_handle())}).build(app)?;
     Ok(())
+}
+
+/// 零子进程微秒级原生心跳探针：用 Win32 ToolHelp 快照检测游戏进程、用 winreg 直读系统代理，
+/// 彻底消除 Node 后台每 5~8 秒拉起 powershell.exe 与 reg.exe 的开销。
+#[cfg(windows)]
+pub fn native_heartbeat_probe() -> Value {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+
+    let mut game_pids = Vec::new();
+    let mut probe_ok = false;
+    unsafe {
+        if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            probe_ok = true;
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            if Process32FirstW(snapshot, &mut entry).is_ok() {
+                loop {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let raw = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                    let lower = raw.to_ascii_lowercase();
+                    // 模糊匹配所有 left4dead2 变体（如 left4dead2_3dx.exe / vulkan / d3d9ex 等）与 L4D2Bridge*
+                    if lower.ends_with(".exe")
+                        && (lower.contains("left4dead2") || lower.contains("l4d2bridge"))
+                    {
+                        let stem = raw.strip_suffix(".exe").or_else(|| raw.strip_suffix(".EXE")).unwrap_or(&raw);
+                        game_pids.push(json!({ "pid": entry.th32ProcessID, "name": stem }));
+                    }
+                    if Process32NextW(snapshot, &mut entry).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = CloseHandle(snapshot);
+        }
+    }
+
+    let sys_proxy = (|| -> Option<String> {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let key = hkcu
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+            .ok()?;
+        let enabled: u32 = key.get_value("ProxyEnable").unwrap_or(0);
+        if enabled != 1 {
+            return Some(String::new());
+        }
+        let srv: String = key.get_value("ProxyServer").unwrap_or_default();
+        Some(srv)
+    })();
+
+    json!({
+        "ok": probe_ok,
+        "gamePids": game_pids,
+        "sysProxy": sys_proxy,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn native_heartbeat_probe() -> Value {
+    json!({ "ok": false })
 }

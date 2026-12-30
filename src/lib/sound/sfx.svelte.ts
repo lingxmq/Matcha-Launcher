@@ -11,12 +11,14 @@ export type SfxName =
   | 'launch' | 'send' | 'reply' | 'approve' | 'deny' | 'error'
   | 'download' | 'done' | 'menuOn' | 'menuOff' | 'none';
 
+/** 服务器营地：点火、熄火、流星、落地、坐下、走近、踩草 */
+export type CampSfx = 'ignite' | 'douse' | 'fall' | 'land' | 'sit' | 'walk' | 'step';
 export type CuteSfx = 'pop' | 'blip' | 'boing' | 'aww' | 'sparkle' | 'squeak' | 'whimper' | 'yay' | 'dizzy';
 
 interface SoundSettings { muted: boolean; volume: number; ui: boolean; ambient: boolean }
 
 const KEY = 'l4d2-launcher.sound';
-const defaults: SoundSettings = { muted: false, volume: 0.6, ui: true, ambient: true };
+const defaults: SoundSettings = { muted: false, volume: 0.6, ui: true, ambient: false };
 
 function load(): SoundSettings {
   try {
@@ -78,7 +80,7 @@ class SoundEngine {
   /** 只有主窗口放背景音乐，助手独立窗口不放，免得两份叠在一起 */
   setMusicHost(on: boolean) {
     this.host = on;
-    if (on) void this.prepareMusic();
+    if (on && this.settings.ambient) void this.prepareMusic();
     this.syncMusic();
   }
 
@@ -197,6 +199,67 @@ class SoundEngine {
         this.glide(t, 'sine', [[0, 900], [0.7, 260]], 0.72, 0.05, 24);
         break;
     }
+  }
+
+  camp(kind: CampSfx) {
+    const c = this.ctx;
+    if (!c || this.settings.muted || !this.settings.ui) return;
+    const t = c.currentTime + 0.005, r = 0.9 + Math.random() * 0.2;
+    switch (kind) {
+      case 'ignite': // 「呼」地着起来
+        this.burst(t, 0.24, 0.028, 'lowpass', 320 * r, 1100 * r, 0.8);
+        this.tone(t, 'sine', 130 * r, 210 * r, 0.14, 0.018);
+        break;
+      case 'douse': // 一片火灭掉的「嘶」
+        this.burst(t, 0.5, 0.035, 'highpass', 5200, 1900, 0.6);
+        this.burst(t + 0.05, 0.34, 0.03, 'lowpass', 900, 180, 0.7);
+        break;
+      case 'fall': // 流星划过来
+        this.whoosh(t, 0.8, 0.05, 4200, 520, this.ui);
+        this.glide(t, 'sine', [[0, 2100], [0.78, 460]], 0.8, 0.022, 14);
+        [3136, 2637, 2093].forEach((f, i) => this.tone(t + 0.05 + i * 0.11, 'sine', f, f, 0.24, 0.014));
+        break;
+      case 'land': // 落地点着
+        this.tone(t, 'sine', 150, 48, 0.34, 0.16);
+        this.burst(t, 0.42, 0.09, 'lowpass', 1500, 240, 0.8);
+        for (let i = 0; i < 7; i++) this.burst(t + 0.06 + Math.random() * 0.4, 0.018, 0.03 + Math.random() * 0.03, 'bandpass', 2400 + Math.random() * 2600, 2400, 3);
+        break;
+      case 'sit': // 坐下：毯子一沉，再一声暖的拨弦
+        this.tone(t, 'sine', 210, 120, 0.12, 0.09);
+        this.burst(t, 0.1, 0.04, 'lowpass', 1400, 500, 0.7);
+        [392, 493.88, 587.33].forEach((f, i) => this.bell(t + 0.12 + i * 0.07, f, 0.9, 0.05 - i * 0.008, this.ui));
+        break;
+      case 'walk': // 快步走近
+        this.whoosh(t, 0.7, 0.03, 260, 900, this.ui);
+        break;
+      case 'step': // 踩在草上
+        this.burst(t, 0.09, 0.018, 'bandpass', 900 * r, 420 * r, 0.9);
+        this.burst(t + 0.05, 0.05, 0.009, 'highpass', 3600 * r, 2600 * r, 0.7);
+        break;
+    }
+  }
+
+  private fire: { src: AudioBufferSourceNode; gain: GainNode; timer: ReturnType<typeof setInterval> } | null = null;
+  /** 坐在火边时的柴火声：底下一层闷闷的风，上面零星的噼啪；离开就收掉 */
+  hearth(on: boolean) {
+    const c = this.ctx;
+    if (!on) {
+      const f = this.fire; this.fire = null;
+      if (f && c) { clearInterval(f.timer); f.gain.gain.setTargetAtTime(0.0001, c.currentTime, 0.18); f.src.stop(c.currentTime + 1.1); }
+      return;
+    }
+    if (!c || this.fire) return;
+    const src = c.createBufferSource(), low = c.createBiquadFilter(), gain = c.createGain();
+    src.buffer = this.noise(); src.loop = true; src.playbackRate.value = 0.6;
+    low.type = 'lowpass'; low.frequency.value = 340;
+    gain.gain.setValueAtTime(0.0001, c.currentTime); gain.gain.setTargetAtTime(0.034, c.currentTime + 0.4, 0.5);
+    src.connect(low).connect(gain).connect(this.ui); src.start();
+    const timer = setInterval(() => {
+      if (document.hidden || this.settings.muted || !this.settings.ui || Math.random() > 0.42) return;
+      const f = 1500 + Math.random() * 3200;
+      this.burst(c.currentTime + Math.random() * 0.08, 0.01 + Math.random() * 0.025, 0.008 + Math.random() * 0.024, 'bandpass', f, f * 0.8, 2.5);
+    }, 110);
+    this.fire = { src, gain, timer };
   }
 
   /**

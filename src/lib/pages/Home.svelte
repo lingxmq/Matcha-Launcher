@@ -14,6 +14,7 @@
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
   import CountUp from '../components/CountUp.svelte';
+  import SafehouseTip from '../components/SafehouseTip.svelte';
   import { gameSettings } from '../stores/game-settings.svelte';
   import { openSettings } from '../stores/nav.svelte';
   import { steam, loadSteamProfile } from '../stores/steam.svelte';
@@ -21,6 +22,7 @@
   import { enabledDllMods } from '../plugins/recorded-dll';
   if (gameSettings.status === 'idle') void gameSettings.load();
   import { app, ROOT } from '../stores/app.svelte';
+  import { windowState } from '../stores/window-state.svelte';
   import { theme } from '../theme/theme.svelte';
   import { sfx } from '../sound/sfx.svelte';
   import { welcome } from '../stores/welcome.svelte';
@@ -94,13 +96,25 @@
 
   onMount(() => {
     void loadSteamProfile();
-    const tick = setInterval(() => (clock = Date.now()), 1000);
-    void app.refreshServers(app.servers.filter(s => s.favorite).map(s => s.id));
-    const poll = setInterval(() => { if (document.visibilityState === 'visible') void app.refreshServers(app.servers.filter(s => s.favorite).map(s => s.id)); }, 30000);
+    const tick = setInterval(() => {
+      if (!windowState.suspended) clock = Date.now();
+    }, 1000);
+    if (!windowState.suspended) {
+      void app.refreshServers(app.servers.filter(s => s.favorite).map(s => s.id));
+    }
+    const poll = setInterval(() => {
+      if (!windowState.suspended && !app.game?.running) {
+        void app.refreshServers(app.servers.filter(s => s.favorite).map(s => s.id));
+      }
+    }, 30000);
     return () => {
       clearInterval(tick);
       clearInterval(poll);
     };
+  });
+
+  $effect(() => {
+    if (!windowState.suspended) clock = Date.now();
   });
 
   // 确认启动的那一刻（idle → launching）放特效；音效在 store 里，别的页面发起的启动也有
@@ -139,6 +153,7 @@
   <div class="clock" class:photo={!!theme.wallpaper} aria-label="现在 {hh}:{mm}">
     <div class="time">{hh}<span class="colon">:</span>{mm}</div>
     <div class="date">{dateText}<i></i>{greeting}</div>
+    <SafehouseTip variant="compact" intervalMs={14000} />
   </div>
 
   <!-- 左下：玩家卡片。头像探出卡片顶边，下面依次是昵称、启动方式、状态、启动 -->

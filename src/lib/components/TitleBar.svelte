@@ -13,6 +13,7 @@
   import Compass from '@lucide/svelte/icons/compass';
   import Server from '@lucide/svelte/icons/server';
   import Sparkles from '@lucide/svelte/icons/sparkles';
+  import Snowflake from '@lucide/svelte/icons/snowflake';
   import Cog from '@lucide/svelte/icons/settings';
   import UserRound from '@lucide/svelte/icons/user-round';
   import Toggle from './Toggle.svelte';
@@ -28,7 +29,11 @@
   import { loadSteamProfile } from '../stores/steam.svelte';
   import { theme } from '../theme/theme.svelte';
   import { sfx } from '../sound/sfx.svelte';
+  import { prefs } from '../stores/prefs.svelte';
+  import { getActiveHoliday } from '../holiday';
   import type { Route } from '../types';
+
+  const activeHoliday = $derived(getActiveHoliday());
 
   let logo: HTMLButtonElement;
   let vpkOver = $state(false);
@@ -131,6 +136,16 @@
     <DownloadsPopover />
     {#if app.ready && app.capabilities.servers}<FriendServers bind:open={app.friendsOpen} />{/if}
     <WallpaperQuickSwitch />
+    {#if activeHoliday}
+      <button
+        class="tb"
+        class:on={prefs.holidayEffects}
+        title={prefs.holidayEffects ? `${activeHoliday.badge} · 点击关闭节日微雪特效` : `${activeHoliday.badge} · 点击开启节日微雪特效`}
+        aria-label="节假日微雪氛围开关"
+        data-sfx={prefs.holidayEffects ? 'menuOff' : 'menuOn'}
+        onclick={() => (prefs.holidayEffects = !prefs.holidayEffects)}
+      ><Snowflake size={15} /></button>
+    {/if}
     <button class="tb" class:on={app.agentOpen} title="茶茶（Ctrl+K）" aria-label="茶茶" data-sfx={app.agentOpen ? 'close' : 'open'} onclick={() => (app.agentOpen = !app.agentOpen)}><Sparkles size={15} /></button>
     <button class="tb" class:on={app.route === 'settings'} title="设置" aria-label="设置" data-sfx="tab" onclick={() => (app.route = 'settings')}><Cog size={15} /></button>
     <div class="sound">

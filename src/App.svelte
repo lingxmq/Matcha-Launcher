@@ -32,30 +32,35 @@
   import { agentWin, showAgentWindow, hideAgentWindow, onMainMessage, sendToAgent } from './lib/agent/window.svelte';
   import { browser } from './lib/browser/browser.svelte';
   import { openSettings } from './lib/stores/nav.svelte';
-  import { desktop, errorText } from './lib/api/bridge';
+  import { connectEvents, desktop, errorText } from './lib/api/bridge';
   import { watchShortcutDrops } from './lib/api/vpk-shell';
   import { startCheckup } from './lib/agent/checkup.svelte';
   import { initSettingsSync } from './lib/stores/settings-sync.svelte';
   import { initCommunityAccount } from './lib/stores/community-account.svelte';
   import { initClientUpdateCheck } from './lib/stores/client-update.svelte';
+  import { initGlobalNetworkRoute } from './lib/stores/network-route.svelte';
   import ClientUpdateModal from './lib/components/ClientUpdateModal.svelte';
+  import QqGroupModal from './lib/components/QqGroupModal.svelte';
+  import SafehouseTip from './lib/components/SafehouseTip.svelte';
+  import HolidayAmbience from './lib/components/HolidayAmbience.svelte';
+  import { initWindowVisibility, windowState } from './lib/stores/window-state.svelte';
 
   // 尽早套上配色，避免首帧闪默认色
   void initTheme();
   void initCarousel();
 
-  // 背景音乐只在主窗口放，切页面不断；游戏运行、窗口收起或最小化时暂停
-  let pageHidden = $state(document.hidden);
-  $effect(() => sfx.holdMusic(!!app.game?.running || pageHidden));
+  // 背景音乐只在主窗口放，切页面不断；游戏运行、窗口收起托盘或最小化时暂停
+  $effect(() => sfx.holdMusic(!!app.game?.running || windowState.suspended));
 
   onMount(() => {
     sfx.setMusicHost(true);
+    const offWinVis = initWindowVisibility();
+    const offNetRoute = initGlobalNetworkRoute();
     void initCommunityAccount();
     const offUpdate = initClientUpdateCheck();
-    const onVisibility = () => (pageHidden = document.hidden);
-    document.addEventListener('visibilitychange', onVisibility);
-    // Keep the CLI connection independent of whether the assistant panel is open.
-    agent.connect();
+    // Keep lightweight Tauri event bridge connected for streaming server discovery & download progress,
+    // while keeping the heavyweight AI assistant CLI process lazy-loaded until opened (~220 MB RAM saved).
+    void connectEvents().catch(() => {});
     let dispose: (() => void) | undefined, offVpk: (() => void) | undefined, stopped = false;
     void app.init().then(fn => {
       if (stopped) { fn(); return; }
@@ -65,7 +70,15 @@
     });
     // 茶茶改了设置（启动项、CFG、下载、界面偏好…）时，让对应的页面和存储跟上
     const offSync = initSettingsSync();
-    const timer = setInterval(() => { if (!app.busy && !app.confirmation) void app.refresh(); }, 5000);
+    let bgTick = 0;
+    const timer = setInterval(() => {
+      if (app.busy || app.confirmation) return;
+      // 窗口隐藏（含收起到系统托盘）或游戏运行中降频至 20s 一次，避免后台无意义 IPC 与 GC 抖动
+      const lowPower = windowState.suspended || !!app.game?.running;
+      if (lowPower && (++bgTick % 4 !== 0)) return;
+      bgTick = 0;
+      void app.heartbeat();
+    }, 5000);
     // 助手独立窗口发来的请求：开链接、打开设置、弹提示、它自己收起了
     let offAgent: (() => void) | undefined;
     // 设置里可以随时切回独立窗口，所以桌面版总是监听
@@ -78,12 +91,13 @@
         else if (m.type === 'checkup') void startCheckup();
       }).then((u) => { if (stopped) u(); else offAgent = u; });
     }
-    return () => { stopped = true; dispose?.(); offVpk?.(); offAgent?.(); offSync(); offUpdate(); clearInterval(timer); sfx.setMusicHost(false); document.removeEventListener('visibilitychange', onVisibility); };
+    return () => { stopped = true; dispose?.(); offVpk?.(); offAgent?.(); offSync(); offUpdate(); offNetRoute(); offWinVis(); clearInterval(timer); sfx.setMusicHost(false); };
   });
 
-  // 助手：桌面版在主窗口右边弹出独立窗口；打不开（浏览器预览、壳没放行）时退回主窗口内分栏
+  // 助手：仅在首次打开时懒连接 CLI 进程；桌面版在主窗口右边弹出独立窗口
   $effect(() => {
     const open = app.agentOpen;
+    if (open) agent.connect();
     if (agentWin.mode !== 'window') return;
     if (open) void showAgentWindow();
     else void hideAgentWindow();
@@ -136,6 +150,7 @@
 />
 
 <Backdrop />
+<HolidayAmbience />
 <!-- 欢迎引导盖在上面时，下面的主界面照常加载但不接收焦点和点击 -->
 <div class="shell" inert={welcome.open}>
   <TitleBar />
@@ -205,7 +220,10 @@
         <Discover />
         <SupportPrompt />
       {:else}
-        <div class="loading" role="status">{app.error ? '连接本地平台后继续' : '正在检测 Steam 与游戏安装…'}</div>
+        <div class="loading" role="status">
+          <div>{app.error ? '连接本地平台后继续' : '正在检测 Steam 与游戏安装…'}</div>
+          <SafehouseTip variant="splash" intervalMs={6500} />
+        </div>
       {/if}
     </main>
     <!-- 助手：从右边滑出，和页面左右分栏（不盖在页面上）；中间的拖动条调宽度，面板头上可以一键放大 -->
@@ -217,10 +235,16 @@
 </div>
 {#if welcome.open}<Welcome />{/if}
 <ClientUpdateModal />
+<QqGroupModal />
 <!-- 提示放在主界面外面，欢迎引导里也看得到 -->
 <Toasts />
 
 <style>
+  :global(html.tray-suspended *),
+  :global(html.tray-suspended *::before),
+  :global(html.tray-suspended *::after) {
+    animation-play-state: paused !important;
+  }
   /* 悬浮岛布局：标题栏、导航、内容区、助手面板各自是一块圆角岛，岛之间露出壁纸 */
   .shell { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 4px; height: 100%; padding: 4px 8px 8px; }
   .body { position: relative; flex: 1; display: flex; gap: 8px; min-height: 0; }

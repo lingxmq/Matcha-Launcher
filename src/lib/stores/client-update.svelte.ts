@@ -94,7 +94,7 @@ export async function startInAppOnlineUpdate(): Promise<void> {
   clientUpdate.updateError = '';
   clientUpdate.progressState = 'downloading';
   clientUpdate.downloadedBytes = 0;
-  clientUpdate.totalBytes = info.fileSizeBytes || 0;
+  clientUpdate.totalBytes = info.patchUrl && info.patchSizeBytes ? info.patchSizeBytes : info.fileSizeBytes || 0;
   clientUpdate.percent = 0;
   clientUpdate.speedBps = 0;
 
@@ -102,6 +102,9 @@ export async function startInAppOnlineUpdate(): Promise<void> {
     url: targetUrl,
     sha256: info.sha256 || '',
     version: info.latest,
+    patchUrl: info.patchUrl || '',
+    patchSha256: info.patchSha256 || '',
+    patchSizeBytes: info.patchSizeBytes || 0,
   });
 
   if (!res.ok) {

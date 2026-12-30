@@ -17,6 +17,10 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import Search from '@lucide/svelte/icons/search';
   import ArrowLeft from '@lucide/svelte/icons/arrow-left';
+  import ArrowRight from '@lucide/svelte/icons/arrow-right';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+  import List from '@lucide/svelte/icons/list';
   import Eye from '@lucide/svelte/icons/eye';
   import Download from '@lucide/svelte/icons/download';
   import Sparkles from '@lucide/svelte/icons/sparkles';
@@ -34,22 +38,32 @@
   import Tag from '@lucide/svelte/icons/tag';
   import Check from '@lucide/svelte/icons/check';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import MessageCircle from '@lucide/svelte/icons/message-circle';
+  import Copy from '@lucide/svelte/icons/copy';
   import DiscoverTabs from '../components/DiscoverTabs.svelte';
   import CommunityAvatar from '../components/CommunityAvatar.svelte';
+  import { openQqGroupModal } from '../components/QqGroupModal.svelte';
   import EmojiPicker from '../components/EmojiPicker.svelte';
   import RichCommentText from '../components/RichCommentText.svelte';
   import { stripRawWindowsEmojiPrefix } from '../components/social-stickers';
   import '../styles/discover.css';
   import {
+    DEFAULT_HUB_PAGE_SIZE,
+    MAX_HUB_PAGE_SIZE,
+    MIN_HUB_PAGE_SIZE,
+    OFFICIAL_QQ_GROUP,
     browseCommunityMods,
     fetchCommunityModDetail,
     fetchModComments,
     fetchModDownloadPlan,
     postModComment,
+    recoverCoverOnProxyError,
     requestDownloadTicket,
+    submitCommunityMapRequest,
     toggleCommentLike,
     toggleModFavorite,
     voteModTag,
+    type MapRequestSubmitResult,
   } from '../api/community';
   import {
     communityAccount,
@@ -59,6 +73,12 @@
     refreshUnreadNotifications,
   } from '../stores/community-account.svelte';
   import { app, mib } from '../stores/app.svelte';
+  import {
+    formatRouteSpeed,
+    globalNetworkRoute,
+    probeGlobalNetworkRoute,
+    type NetworkRoutePolicy,
+  } from '../stores/network-route.svelte';
   import { api } from '../api';
   import { desktop, errorText } from '../api/bridge';
   import type { ModTask } from '../types';
@@ -69,13 +89,28 @@
     ['valid_download_count', '最多玩家下载'],
   ];
 
-  const STANDARD_VERDICT_TAGS = ['神图', '水图', '坑图', 'cjb图'] as const;
+  const STANDARD_VERDICT_TAGS = ['神图', '夯爆了', '顶级', '人上人', 'NPC', '拉完了', '水图', '坑图', 'cjb图'] as const;
+
+  const MAP_THEMES: readonly [string, string][] = [
+    ['all', '全部地图'],
+    ['city', '写实城市'],
+    ['wild', '荒野废土'],
+    ['scifi', '科幻设施'],
+    ['horror', '恐怖怪核'],
+    ['crossover', 'IP联动'],
+    ['cn', '国产精品'],
+  ];
 
   const CHIPS: [string, string][] = [
     ['', '全部'],
     ['zh', '自带汉化'],
     ['nodep', '零前置直装'],
     ['神图', '神图'],
+    ['夯爆了', '夯爆了'],
+    ['顶级', '顶级'],
+    ['人上人', '人上人'],
+    ['NPC', 'NPC'],
+    ['拉完了', '拉完了'],
     ['水图', '水图'],
     ['坑图', '坑图'],
     ['cjb图', 'cjb图'],
@@ -84,11 +119,103 @@
     ['30分钟短图', '30分钟爽图'],
   ];
 
+  const PAGE_SIZE_PRESETS = [12, 24, 36, 48] as const;
+  const VIEW_MODE_KEY = 'matcha.community.viewMode';
+  const PAGE_SIZE_KEY = 'matcha.community.pageSize';
+
+  function loadInitialViewMode(): 'grid' | 'row' {
+    try {
+      return localStorage.getItem(VIEW_MODE_KEY) === 'row' ? 'row' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  }
+
+  function clampPageSize(val: number): number {
+    if (!Number.isFinite(val)) return DEFAULT_HUB_PAGE_SIZE;
+    return Math.min(MAX_HUB_PAGE_SIZE, Math.max(MIN_HUB_PAGE_SIZE, Math.trunc(val)));
+  }
+
+  function loadInitialPageSize(): number {
+    try {
+      const raw = Number(localStorage.getItem(PAGE_SIZE_KEY));
+      return Number.isFinite(raw) && raw > 0 ? clampPageSize(raw) : DEFAULT_HUB_PAGE_SIZE;
+    } catch {
+      return DEFAULT_HUB_PAGE_SIZE;
+    }
+  }
+
+  const initialPageSize = cache?.query?.page_size ?? loadInitialPageSize();
+  let viewMode = $state<'grid' | 'row'>(loadInitialViewMode());
+  let customPageSizeEditing = $state(!(PAGE_SIZE_PRESETS as readonly number[]).includes(initialPageSize));
+  let customPageSizeDraft = $state(String(initialPageSize));
+  let detailRefreshing = $state(false);
+
   let search = $state(cache?.search ?? '');
+
+  /* ---------- 玩家求图 / Steam 创意工坊链接一键提交收录 (v1.0.9) ---------- */
+  let mapRequestInput = $state('');
+  let mapRequestNote = $state('');
+  let mapRequestSubmitting = $state(false);
+  let mapRequestResult = $state<MapRequestSubmitResult | null>(null);
+  let mapRequestMsg = $state('');
+
+  const WORKSHOP_URL_RE = /steamcommunity\.com\/sharedfiles\/filedetails\/\?[^\s]*?\bid=(\d{6,15})/i;
+  const WORKSHOP_PURE_ID_RE = /^\d{7,15}$/;
+
+  function extractWorkshopId(raw: string): string | null {
+    const trimmed = raw.trim();
+    const m = trimmed.match(WORKSHOP_URL_RE);
+    if (m) return m[1];
+    if (WORKSHOP_PURE_ID_RE.test(trimmed)) return trimmed;
+    return null;
+  }
+
+  const detectedRequestWorkshopId = $derived(extractWorkshopId(mapRequestInput || search));
+
+  function openMapRequestModal() {
+    if (!mapRequestInput.trim() && search.trim()) {
+      mapRequestInput = search.trim();
+    }
+    mapRequestResult = null;
+    mapRequestMsg = '';
+    activeModal = 'map_request';
+  }
+
+  async function handleSubmitMapRequest(e?: Event) {
+    e?.preventDefault();
+    const raw = (mapRequestInput || search).trim();
+    if (!raw) {
+      app.toast('请输入想玩的地图名或粘贴 Steam 创意工坊链接');
+      return;
+    }
+    if (mapRequestSubmitting) return;
+    mapRequestSubmitting = true;
+    mapRequestResult = null;
+    mapRequestMsg = '';
+    try {
+      const res = await submitCommunityMapRequest(raw, mapRequestNote);
+      mapRequestResult = res.data;
+      mapRequestMsg = res.msg;
+      app.toast(res.msg);
+    } catch (err) {
+      app.toast(errorText(err));
+    } finally {
+      mapRequestSubmitting = false;
+    }
+  }
   let query = $state<HubQuery>(
-    cache?.query ?? { q: '', category: 'map', map_kind: 'all', tag: '', sort_by: 'hot_score', page: 1 },
+    cache?.query ?? {
+      q: '',
+      category: 'map',
+      map_kind: 'all',
+      tag: '',
+      sort_by: 'hot_score',
+      page: 1,
+      page_size: initialPageSize,
+    },
   );
-  const mapKind = $derived(((query.map_kind as 'all' | 'campaign' | 'short' | 'puzzle') || 'all'));
+  const mapKind = $derived(((query.map_kind as string) || 'all'));
   const activeChip = $derived(
     query.has_chinese ? 'zh' : query.no_dependency ? 'nodep' : query.tag || '',
   );
@@ -133,13 +260,13 @@
   let highlightedCommentId = $state<number | null>(null);
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /* ---------- 8-Thread Range Speed Benchmark Modal ---------- */
-  let activeModal = $state<'speed_bench' | null>(null);
+  /* ---------- 8-Thread Range Speed Benchmark & Map Request Modal ---------- */
+  let activeModal = $state<'speed_bench' | 'map_request' | null>(null);
 
   let requestingModIds = $state<Record<number, boolean>>({});
   let bench = $state({
     running: false,
-    modId: 204,
+    modId: 209,
     probeMb: 16 as 8 | 16 | 32,
     threads: [0, 0, 0, 0, 0, 0, 0, 0],
     overallPct: 0,
@@ -230,16 +357,99 @@
     });
   }
 
-  async function browse(change: Partial<HubQuery> = {}) {
+  const currentPageSize = $derived(clampPageSize(query.page_size ?? DEFAULT_HUB_PAGE_SIZE));
+  const totalPages = $derived(
+    result ? Math.max(1, Math.ceil((result.total || 0) / Math.max(1, result.page_size || currentPageSize))) : 1,
+  );
+
+  function setViewMode(next: 'grid' | 'row') {
+    viewMode = next;
+    try {
+      localStorage.setItem(VIEW_MODE_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function applyPageSize(nextRaw: number, notifyClamp = false) {
+    const clamped = clampPageSize(nextRaw);
+    if (notifyClamp && Number.isFinite(nextRaw) && Math.trunc(nextRaw) !== clamped) {
+      app.toast(`每页展示数量已自动限制在 ${MIN_HUB_PAGE_SIZE} ~ ${MAX_HUB_PAGE_SIZE} 张之间`);
+    }
+    customPageSizeDraft = String(clamped);
+    customPageSizeEditing = !(PAGE_SIZE_PRESETS as readonly number[]).includes(clamped);
+    try {
+      localStorage.setItem(PAGE_SIZE_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+    if (clamped !== query.page_size || query.page !== 1) {
+      void browse({ page_size: clamped, page: 1 });
+    }
+  }
+
+  function handlePageSizeSelect(val: string) {
+    if (val === 'custom') {
+      customPageSizeEditing = true;
+      customPageSizeDraft = String(currentPageSize);
+      return;
+    }
+    customPageSizeEditing = false;
+    applyPageSize(Number(val), false);
+  }
+
+  function commitCustomPageSize() {
+    const parsed = Number(customPageSizeDraft.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      customPageSizeDraft = String(currentPageSize);
+      return;
+    }
+    applyPageSize(parsed, true);
+  }
+
+  async function refreshList() {
+    if (loading) return;
+    await browse({}, true);
+  }
+
+  async function refreshCurrentDetail() {
+    if (!detail || detailRefreshing) return;
+    detailRefreshing = true;
+    try {
+      const [d, c] = await Promise.all([
+        fetchCommunityModDetail(detail.id),
+        fetchModComments(detail.id, commentSort),
+      ]);
+      detail = d;
+      comments = c.items;
+      totalComments = c.total_count;
+      app.toast('已刷新最新地图数据与评论');
+    } catch (e) {
+      app.toast(errorText(e));
+    } finally {
+      detailRefreshing = false;
+    }
+  }
+
+  async function browse(change: Partial<HubQuery> = {}, preserveScroll = false) {
     const id = ++seq;
-    query = { ...query, ...change };
+    const pageChanged = !preserveScroll && change.page !== undefined && change.page !== query.page;
+    query = { ...query, page_size: query.page_size ?? currentPageSize, ...change };
     loading = true;
     error = '';
     try {
       const data = await browseCommunityMods(query);
       if (id === seq) {
         result = data;
-        fresh = true;
+        fresh = !preserveScroll;
+        if (!data.items.length) {
+          mapRequestInput = (query.q || search || '').trim();
+          mapRequestResult = null;
+          mapRequestMsg = '';
+        }
+        if (pageChanged) {
+          void tick().then(() => scroller?.scrollTo({ top: 0, behavior: 'smooth' }));
+        }
       }
     } catch (e) {
       if (id === seq) error = errorText(e);
@@ -248,8 +458,8 @@
     }
   }
 
-  function pickKind(k: 'all' | 'campaign' | 'short' | 'puzzle') {
-    void browse({ map_kind: k, page: 1 });
+  function pickKind(k: string) {
+    void browse({ map_kind: k as HubQuery['map_kind'], page: 1 });
   }
 
   function pickChip(code: string) {
@@ -334,8 +544,13 @@
     const seen = new Set<string>();
     const verdictMap: Record<string, 'god' | 'water' | 'pit' | 'cjb'> = {
       神图: 'god',
+      夯爆了: 'god',
+      顶级: 'god',
+      人上人: 'water',
       水图: 'water',
+      NPC: 'pit',
       坑图: 'pit',
+      拉完了: 'cjb',
       cjb图: 'cjb',
     };
     for (const vt of STANDARD_VERDICT_TAGS) {
@@ -514,6 +729,7 @@
                 title: `[必装前置] 《${dep.dep_title}》${depVer}`,
                 mapTitle: dep.dep_title,
                 downloadUrl: depTicket.download_url,
+                downloadUrlAlt: depTicket.download_url_alt,
                 fileName: depTicket.file_name,
                 expectedSize: depTicket.file_size_bytes,
                 sha256: depTicket.sha256 || '',
@@ -540,6 +756,7 @@
         title: `《${titleZh}》${verSuffix}`,
         mapTitle: titleZh,
         downloadUrl: ticket.download_url,
+        downloadUrlAlt: ticket.download_url_alt,
         fileName: ticket.file_name,
         expectedSize: ticket.file_size_bytes,
         sha256: ticket.sha256 || '',
@@ -563,7 +780,15 @@
     }
   }
 
-  /** 列表顶栏唯一测速入口：只读 8 线程 HTTP 206 Range 探测生产服务器真实吞吐（不计入下载量） */
+  function openSpeedBenchModal() {
+    const items = result?.items ?? [];
+    if (items.length > 0 && !items.some((m) => m.id === bench.modId)) {
+      bench.modId = items[0].id;
+    }
+    activeModal = 'speed_bench';
+  }
+
+  /** 列表顶栏唯一测速入口：只读 8 线程 HTTP 206 Range 探测生产服务器真实吞吐（桌面端直走 Node 智能双路下载引擎，免浏览器 CORS 限制，不计入下载量） */
   async function runProductionSpeedBench(modId: number) {
     if (bench.running) return;
     const targetMod = result?.items.find((x) => x.id === modId) ?? detail;
@@ -591,6 +816,7 @@
       const partSize = Math.ceil(totalBytes / threadCount);
       const loaded = [0, 0, 0, 0, 0, 0, 0, 0];
       let gotFirstByte = false;
+      let usedRouteLabel = '';
       const dlStart = performance.now();
       bench.statusText = `签票 ${bench.ticketMs} ms，正在拉取 ${mib(totalBytes)} 真实 8 路分段数据…`;
 
@@ -612,20 +838,47 @@
             return;
           }
           const segLen = end - start + 1;
-          const resp = await fetch(ticket.download_url, { headers: { Range: `bytes=${start}-${end}` } });
-          if (resp.status !== 206 && resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
-          if (!gotFirstByte) {
-            gotFirstByte = true;
-            bench.ttfbMs = Number((performance.now() - dlStart).toFixed(1));
-          }
-          const reader = resp.body!.getReader();
-          let rec = 0;
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            rec += value.byteLength;
-            loaded[idx] = rec;
-            bench.threads[idx] = Math.min(100, Math.floor((rec / segLen) * 100));
+          if (desktop) {
+            // 按 512 KiB 子块在 Node 智能下载引擎内流式推进，实时刷新 8 条进度条且无 WebView2 CORS 限制
+            const stepBytes = 512 * 1024;
+            let rec = 0;
+            for (let subStart = start; subStart <= end; subStart += stepBytes) {
+              const subEnd = Math.min(end, subStart + stepBytes - 1);
+              let res;
+              try {
+                res = await api.communityRangeProbe({ url: ticket.download_url, start: subStart, end: subEnd });
+              } catch (primaryErr) {
+                if (ticket.download_url_alt) {
+                  res = await api.communityRangeProbe({ url: ticket.download_url_alt, start: subStart, end: subEnd });
+                } else {
+                  throw primaryErr;
+                }
+              }
+              if (!gotFirstByte) {
+                gotFirstByte = true;
+                bench.ttfbMs = res.ttfbMs;
+                usedRouteLabel = res.route === 'proxy' ? ' · 代理加速通道' : ' · 国内直连通道';
+              }
+              rec += res.bytes;
+              loaded[idx] = rec;
+              bench.threads[idx] = Math.min(100, Math.floor((rec / segLen) * 100));
+            }
+          } else {
+            const resp = await fetch(ticket.download_url, { headers: { Range: `bytes=${start}-${end}` } });
+            if (resp.status !== 206 && resp.status !== 200) throw new Error(`HTTP ${resp.status}`);
+            if (!gotFirstByte) {
+              gotFirstByte = true;
+              bench.ttfbMs = Number((performance.now() - dlStart).toFixed(1));
+            }
+            const reader = resp.body!.getReader();
+            let rec = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              rec += value.byteLength;
+              loaded[idx] = rec;
+              bench.threads[idx] = Math.min(100, Math.floor((rec / segLen) * 100));
+            }
           }
         }),
       );
@@ -637,7 +890,7 @@
       bench.overallPct = 100;
       bench.threads = [100, 100, 100, 100, 100, 100, 100, 100];
       bench.running = false;
-      bench.statusText = `测速完成：8 线程实测均速 ${bench.speedMBps} MiB/s（首包 ${bench.ttfbMs} ms，总耗时 ${bench.elapsedSec}s）`;
+      bench.statusText = `测速完成：8 线程实测均速 ${bench.speedMBps} MiB/s（首包 ${bench.ttfbMs} ms，总耗时 ${bench.elapsedSec}s${usedRouteLabel}）`;
     } catch (e) {
       if (timer) clearInterval(timer);
       bench.running = false;
@@ -741,6 +994,15 @@
           <ArrowLeft size={15} />返回地图列表
         </button>
         <div style="display:flex;gap:8px;">
+          <button
+            type="button"
+            class="btn sm ghost"
+            disabled={detailRefreshing}
+            onclick={refreshCurrentDetail}
+            title="刷新当前地图最新数据、印象票数与评论"
+          >
+            <RefreshCw size={13} class={detailRefreshing ? 'spin' : ''} />刷新
+          </button>
           <button type="button" class="btn sm" class:primary={detail.is_favorited} onclick={handleToggleFavorite}>
             <Star size={13} />{detail.is_favorited ? '已收藏' : '收藏地图'}
           </button>
@@ -760,7 +1022,7 @@
               ></iframe>
             {:else if curSlide}
               <button type="button" class="slide-zoom-btn" onclick={() => (lightboxOpen = true)} title="点击放大查看高清预览">
-                <img class="main-slide" src={curSlide.url} alt={curSlide.caption} />
+                <img class="main-slide" src={curSlide.url} alt={curSlide.caption} decoding="async" onerror={recoverCoverOnProxyError} />
               </button>
               {#if slides.length > 1}
                 <button type="button" class="nav-arrow left" onclick={() => stepSlide(-1)} aria-label="上一张">‹</button>
@@ -780,7 +1042,7 @@
                   onclick={() => (slideIdx = i)}
                   title={s.caption}
                 >
-                  <img src={s.url} alt={s.caption} />
+                  <img src={s.url} alt={s.caption} decoding="async" onerror={recoverCoverOnProxyError} />
                 </button>
               {/each}
             </div>
@@ -1220,144 +1482,497 @@
           <input
             aria-label="搜索地图社区"
             bind:value={search}
-            maxlength="120"
-            placeholder="搜地图中文名、英文原名、民间外号（如“地陨浩劫 / 74号扇区 / 寂静岭”）或编号"
+            maxlength="240"
+            placeholder="搜地图中文名、英文原名、外号、编号，或直接粘贴 Steam 创意工坊链接"
           />
           {#if search}<kbd class="mono">Enter</kbd>{/if}
         </form>
         <div style="display:flex;gap:8px;">
+          <button
+            type="button"
+            class="btn"
+            style="border-color:color-mix(in srgb, var(--md-primary) 55%, transparent);color:var(--md-primary);"
+            onclick={openMapRequestModal}
+            title="提交想玩的三方战役图名或直接粘贴 Steam 创意工坊链接，一键求收录"
+          >
+            <Sparkles size={14} />+ 求图收录
+          </button>
+          <button
+            type="button"
+            class="btn ghost"
+            disabled={loading}
+            onclick={refreshList}
+            title="重新拉取地图社区列表与最新下载/浏览热度"
+          >
+            <RefreshCw size={14} class={loading ? 'spin' : ''} />刷新
+          </button>
+          <button
+            type="button"
+            class="btn ghost"
+            onclick={() => openQqGroupModal(true)}
+            title={`点击查看官方开黑/交流 QQ 群 (${OFFICIAL_QQ_GROUP}) 二维码并复制群号`}
+          >
+            <MessageCircle size={14} />QQ群
+          </button>
           <button type="button" class="btn ghost" onclick={openCommunityDownloadsFolder} title="打开地图包本地下载保存文件夹">
             <FolderOpen size={14} />下载目录
           </button>
-          <button type="button" class="btn ghost" onclick={() => (activeModal = 'speed_bench')}>
-            <Zap size={14} />节点测速
+          <button
+            type="button"
+            class="btn ghost"
+            onclick={openSpeedBenchModal}
+            title={`当前全局线路：${globalNetworkRoute.summary}（点击查看直连/代理对比或切换策略）`}
+          >
+            <Zap size={14} />{globalNetworkRoute.probing
+              ? '智能选路中…'
+              : globalNetworkRoute.effectiveDownloadRoute === 'proxy'
+                ? '线路：代理优选'
+                : '线路：直连优选'}
           </button>
         </div>
       </div>
 
-      <div class="filters">
-        <div class="seg" role="radiogroup" aria-label="地图分类">
-          <button type="button" class:on={mapKind === 'all'} onclick={() => pickKind('all')}>全部地图</button>
-          <button type="button" class:on={mapKind === 'campaign'} onclick={() => pickKind('campaign')}>长流程战役</button>
-          <button type="button" class:on={mapKind === 'short'} onclick={() => pickKind('short')}>中短程爽图</button>
-          <button type="button" class:on={mapKind === 'puzzle'} onclick={() => pickKind('puzzle')}>恐怖解谜</button>
+      <div class="filters hub-filters">
+        <div class="hub-filter-row">
+          <div class="seg" role="radiogroup" aria-label="地图题材分类">
+            {#each MAP_THEMES as [code, label] (code)}
+              <button type="button" class:on={mapKind === code} onclick={() => pickKind(code)}>{label}</button>
+            {/each}
+          </div>
+
+          <div class="hub-filter-right">
+            <span class="sort">
+              <select
+                aria-label="排序"
+                value={query.sort_by}
+                onchange={(e) => browse({ sort_by: e.currentTarget.value as HubQuery['sort_by'], page: 1 })}
+              >
+                {#each SORTS as [val, label] (val)}<option value={val}>{label}</option>{/each}
+              </select>
+              <ChevronDown size={13} />
+            </span>
+
+            <div class="seg view-seg" role="radiogroup" aria-label="地图列表展示方式">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={viewMode === 'grid'}
+                class:on={viewMode === 'grid'}
+                title="海报卡片视图"
+                onclick={() => setViewMode('grid')}
+              >
+                <LayoutGrid size={14} />
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={viewMode === 'row'}
+                class:on={viewMode === 'row'}
+                title="丰富详情行视图（同屏展示简介、排雷标签与完整规格）"
+                onclick={() => setViewMode('row')}
+              >
+                <List size={14} />
+              </button>
+            </div>
+          </div>
         </div>
 
-        <nav class="cats" aria-label="快捷排雷筛选">
+        <nav class="cats hub-chips" aria-label="快捷排雷筛选">
           {#each CHIPS as [code, label] (code)}
             <button type="button" class="chip" class:on={activeChip === code} onclick={() => pickChip(code)}>{label}</button>
           {/each}
         </nav>
-
-        <span class="sort">
-          <select
-            aria-label="排序"
-            value={query.sort_by}
-            onchange={(e) => browse({ sort_by: e.currentTarget.value as HubQuery['sort_by'], page: 1 })}
-          >
-            {#each SORTS as [val, label] (val)}<option value={val}>{label}</option>{/each}
-          </select>
-          <ChevronDown size={13} />
-        </span>
       </div>
     </div>
 
     <div class="results" bind:this={scroller} aria-busy={loading || detailLoading}>
       {#if loading}
         <p class="result-line" role="status"><span>正在读取高速战役地图库…</span></p>
-        <div class="grid" aria-hidden="true">
-          {#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}
-        </div>
+        {#if viewMode === 'row'}
+          <div class="rows-list" aria-hidden="true">
+            {#each Array(6) as _, i (i)}
+              <div class="row-card skeleton">
+                <span class="row-art art"></span>
+                <div class="row-skel-body">
+                  <span class="line w40"></span>
+                  <span class="line w80"></span>
+                  <span class="line w40"></span>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <div class="grid" aria-hidden="true">
+            {#each Array(8) as _, i (i)}<div class="card skeleton"><span class="art"></span><span class="line w80"></span><span class="line w40"></span></div>{/each}
+          </div>
+        {/if}
       {:else if error}
         <div class="empty">
           <span class="empty-ic"><Sparkles size={22} strokeWidth={1.5} /></span>
           <h2>地图社区服务连接异常</h2>
           <p>{error}</p>
-          <button type="button" class="btn primary" onclick={() => browse()}>重新连接</button>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
+            <button type="button" class="btn primary" onclick={() => browse()}>重新连接</button>
+            <button
+              type="button"
+              class="btn"
+              onclick={() => openQqGroupModal(true)}
+            >
+              <Copy size={13} />反馈 QQ 群：{OFFICIAL_QQ_GROUP}
+            </button>
+          </div>
         </div>
       {:else if result}
         <div class="result-line">
-          <span>精选三方战役地图库 · 共 {result.total} 张地图（封面均自动提取自 VPK 原生选图海报）</span>
-          <span class="muted">免网盘 · 支持多线程断点续传</span>
+          <span>
+            精选三方战役地图库 · 共 {result.total} 张地图（封面均自动提取自 VPK 原生选图海报）
+            {#if query.tag && !CHIPS.some(([c]) => c === query.tag)}
+              · 当前标签：<button type="button" class="active-tag-reset" onclick={() => pickChip('')}>{query.tag} ✕</button>
+            {/if}
+          </span>
+          <span class="muted">免网盘 · 多线程断点续传 · 每页 {currentPageSize} 张 · <span class="mono">{result.page} / {totalPages}</span></span>
         </div>
         {#if !result.items.length}
           <div class="empty">
             <Search size={28} strokeWidth={1.25} />
-            <h2>没有匹配的地图</h2>
-            <button
-              type="button"
-              class="btn"
-              onclick={() => {
-                search = '';
-                void browse({ q: '', map_kind: 'all', tag: '', has_chinese: undefined, no_dependency: undefined, page: 1 });
-              }}
+            <h2>还没有找到这张地图</h2>
+            <p class="muted" style="max-width:460px;line-height:1.6;">
+              支持直接粘贴 <b>Steam 创意工坊链接 / ID</b> 或输入地图名称一键提交收录，多人求图会优先核验上架高速直链库。
+            </p>
+
+            <form
+              class="map-req-box"
+              onsubmit={handleSubmitMapRequest}
+              style="width:100%;max-width:560px;display:flex;flex-direction:column;gap:8px;margin-top:6px;padding:12px 14px;border-radius:12px;border:1px solid var(--md-outline-variant, rgba(255,255,255,.12));background:var(--md-surface-container, rgba(255,255,255,.04));text-align:left;"
             >
-              重置筛选
-            </button>
-          </div>
-        {:else}
-          <div class="grid" class:fresh>
-            {#each result.items as item, i (item.id)}
-              {@const cardTask = communityTasksByMod[item.id]}
-              {@const cardPct = cardTask && cardTask.total ? Math.floor((cardTask.done / cardTask.total) * 100) : null}
-              <article class="card" style:--i={Math.min(i, 11)}>
-                <button type="button" class="art" onclick={() => openDetail(item.id)}>
-                  {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} loading="lazy" />{/if}
-                  <span class="badges">
-                    <i class="r2">{item.hosting_label ?? '高速专线'}</i>
-                    {#if item.chapters_count}<i>{item.chapters_count} 章节</i>{/if}
-                  </span>
-                  <span class="badge-score mono"><ThumbsUp size={11} />{Math.round(item.rank_score * 100)}%</span>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input
+                  type="text"
+                  bind:value={mapRequestInput}
+                  maxlength="240"
+                  placeholder="粘贴 Steam 创意工坊链接（如 https://steamcommunity.com/sharedfiles/filedetails/?id=...）或地图名"
+                  style="flex:1;min-width:0;height:36px;box-sizing:border-box;padding:0 11px;border-radius:8px;border:1px solid var(--md-outline-variant, rgba(255,255,255,.14));background:var(--md-surface, rgba(0,0,0,.2));color:inherit;font-size:13px;"
+                />
+                <button
+                  type="submit"
+                  class="btn primary"
+                  disabled={mapRequestSubmitting || !(mapRequestInput || search).trim()}
+                  style="white-space:nowrap;height:36px;"
+                >
+                  <Sparkles size={13} />{mapRequestSubmitting ? '提交中…' : '一键求收录'}
                 </button>
-                <div class="info">
-                  <button type="button" class="title" onclick={() => openDetail(item.id)}><span>{item.title_zh}</span></button>
-                  <p class="byline">
-                    {item.title_en}
-                    {#if item.author_name && item.author_name !== item.uploader?.display_name}
-                      · 原作者 {item.author_name}
-                    {/if}
-                  </p>
-                  {#if item.uploader}
+              </div>
+
+              {#if detectedRequestWorkshopId}
+                <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#34d399;">
+                  <Link size={12} />
+                  <span>已自动识别 Steam 创意工坊 ID：<code class="mono">{detectedRequestWorkshopId}</code></span>
+                </div>
+              {/if}
+
+              {#if mapRequestResult}
+                {#if mapRequestResult.already_exists && mapRequestResult.existing_mod_id}
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);font-size:12.5px;">
+                    <span class="ic-inline" style="color:#4ade80;">
+                      <CircleCheck size={14} />该工坊地图已收录：<b>《{mapRequestResult.existing_title_zh}》</b>
+                    </span>
                     <button
                       type="button"
-                      class="card-up-btn"
-                      title={`点击查看 UP 主「${item.uploader.display_name}」的个人主页`}
-                      onclick={() => openCommunityUserProfile(item.uploader!.user_id, '返回地图社区')}
+                      class="btn sm primary"
+                      onclick={() => openDetail(mapRequestResult!.existing_mod_id!)}
                     >
-                      <CommunityAvatar avatar={item.uploader.avatar} name={item.uploader.display_name} size={20} />
-                      <span class="card-up-tag">UP</span>
-                      <span class="card-up-name">{item.uploader.display_name}</span>
+                      立即查看
                     </button>
-                  {/if}
-                  <div class="foot">
-                    <span class="stats mono">
-                      <Eye size={11} />{item.view_count}
-                      <span class="ic-inline"><Download size={11} />{item.valid_download_count}</span>
+                  </div>
+                {:else}
+                  <div style="display:flex;align-items:center;gap:6px;padding:8px 10px;border-radius:8px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);font-size:12.5px;color:#4ade80;">
+                    <CircleCheck size={14} />
+                    <span>
+                      {mapRequestMsg || '已加入收录队列'}
+                      {#if mapRequestResult.request_count > 1}（已有 {mapRequestResult.request_count} 位玩家求图）{/if}
                     </span>
-                    {#if requestingModIds[item.id]}
-                      <span class="dl mono">准备中…</span>
-                    {:else if cardTask && ['queued', 'running', 'verifying'].includes(cardTask.state)}
-                      <button type="button" class="dl mono" onclick={() => (app.downloadsOpen = true)}>
-                        {cardTask.state === 'verifying' ? '导入中' : `${cardPct ?? 0}%`}
+                  </div>
+                {/if}
+              {/if}
+            </form>
+
+            <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:8px;">
+              <button
+                type="button"
+                class="btn ghost"
+                onclick={() => openQqGroupModal(true)}
+              >
+                <Copy size={13} />或进求图 QQ 群催更：{OFFICIAL_QQ_GROUP}
+              </button>
+              <button
+                type="button"
+                class="btn"
+                onclick={() => {
+                  search = '';
+                  mapRequestInput = '';
+                  mapRequestResult = null;
+                  mapRequestMsg = '';
+                  void browse({ q: '', map_kind: 'all', tag: '', has_chinese: undefined, no_dependency: undefined, page: 1 });
+                }}
+              >
+                重置筛选
+              </button>
+            </div>
+          </div>
+        {:else}
+          {#if viewMode === 'row'}
+            <div class="rows-list" class:fresh>
+              {#each result.items as item, i (item.id)}
+                {@const cardTask = communityTasksByMod[item.id]}
+                {@const cardPct = cardTask && cardTask.total ? Math.floor((cardTask.done / cardTask.total) * 100) : null}
+                {@const rowTags = (item.tags ?? []).map((t) => stripRawWindowsEmojiPrefix(t)).filter(Boolean).slice(0, 5)}
+                <article class="row-card" style:--i={Math.min(i, 11)}>
+                  <button type="button" class="row-art" onclick={() => openDetail(item.id)}>
+                    {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} loading="lazy" decoding="async" onerror={recoverCoverOnProxyError} />{/if}
+                    <span class="badges">
+                      <i class="r2">{item.hosting_label ?? '高速专线'}</i>
+                    </span>
+                    {#if item.chapters_count || item.duration_label}
+                      <span class="row-art-sub">{item.duration_label || `${item.chapters_count} 章节`}</span>
+                    {/if}
+                  </button>
+
+                  <div class="row-main">
+                    <div class="row-head">
+                      <button type="button" class="row-title" onclick={() => openDetail(item.id)}>
+                        {item.title_zh}
                       </button>
-                    {:else if cardTask?.state === 'done' && (cardTask.output || cardTask.dir)}
+                      {#if item.title_en}
+                        <span class="row-en">{item.title_en}</span>
+                      {/if}
+                      {#if item.has_chinese}
+                        <span class="row-pill zh">自带汉化</span>
+                      {/if}
+                      {#if item.no_dependency}
+                        <span class="row-pill ok">零前置直装</span>
+                      {/if}
+                      {#if item.chapters_count}
+                        <span class="row-pill">{item.chapters_count} 章节</span>
+                      {/if}
+                      {#if item.gamemaps_id}
+                        <span class="row-pill mono">#{item.gamemaps_id}</span>
+                      {/if}
+                    </div>
+
+                    <p class="row-summary">
+                      {item.summary || `${item.title_zh}${item.chapters_count ? ` · 共 ${item.chapters_count} 章节战役流程` : ''}，支持高速多线程断点续传与一键自动导入 Mod 库。`}
+                    </p>
+
+                    <div class="row-meta-tags">
+                      {#if item.uploader}
+                        <button
+                          type="button"
+                          class="card-up-btn"
+                          title={`点击查看 UP 主「${item.uploader.display_name}」的个人主页`}
+                          onclick={() => openCommunityUserProfile(item.uploader!.user_id, '返回地图社区')}
+                        >
+                          <CommunityAvatar avatar={item.uploader.avatar} name={item.uploader.display_name} size={18} />
+                          <span class="card-up-tag">UP</span>
+                          <span class="card-up-name">{item.uploader.display_name}</span>
+                        </button>
+                      {/if}
+                      {#if item.author_name && item.author_name !== item.uploader?.display_name}
+                        <span class="row-orig-author">原作者：{item.author_name}</span>
+                      {/if}
+                      {#if rowTags.length > 0}
+                        <div class="row-tags">
+                          {#each rowTags as tg (tg)}
+                            <button
+                              type="button"
+                              class="row-tag"
+                              class:on={activeChip === tg}
+                              title={`按「${tg}」筛选地图`}
+                              onclick={() => pickChip(tg)}
+                            >
+                              #{tg}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                  </div>
+
+                  <div class="row-side">
+                    <div class="row-kpis mono">
+                      <span class="row-score" title="玩家推荐口碑">
+                        <ThumbsUp size={12} />{Math.round(item.rank_score * 100)}%
+                      </span>
+                      <span class="row-stat" title="浏览量"><Eye size={12} />{item.view_count}</span>
+                      <span class="row-stat" title="累计有效下载"><Download size={12} />{item.valid_download_count}</span>
+                      {#if item.favorite_count}
+                        <span class="row-stat" title="收藏数"><Star size={12} />{item.favorite_count}</span>
+                      {/if}
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" class="btn sm ghost" onclick={() => openDetail(item.id)}>
+                        详情
+                      </button>
+                      {#if requestingModIds[item.id]}
+                        <span class="dl mono">准备中…</span>
+                      {:else if cardTask && ['queued', 'running', 'verifying'].includes(cardTask.state)}
+                        <button type="button" class="dl mono" onclick={() => (app.downloadsOpen = true)}>
+                          {cardTask.state === 'verifying' ? '导入中' : `下载中 ${cardPct ?? 0}%`}
+                        </button>
+                      {:else if cardTask?.state === 'done' && (cardTask.output || cardTask.dir)}
+                        <button
+                          type="button"
+                          class="dl score ic-inline"
+                          title="已下载并导入，点击打开所在文件夹"
+                          onclick={() => app.reveal((cardTask.output || cardTask.dir)!)}
+                        >
+                          <FolderOpen size={12} />已落盘
+                        </button>
+                      {:else}
+                        <button type="button" class="dl row-dl-btn" onclick={() => downloadMapToFolder(item.id)}>
+                          <Download size={13} />下载 · {mib(item.file_size_bytes ?? 0)}
+                        </button>
+                      {/if}
+                    </div>
+                  </div>
+                </article>
+              {/each}
+            </div>
+          {:else}
+            <div class="grid" class:fresh>
+              {#each result.items as item, i (item.id)}
+                {@const cardTask = communityTasksByMod[item.id]}
+                {@const cardPct = cardTask && cardTask.total ? Math.floor((cardTask.done / cardTask.total) * 100) : null}
+                <article class="card" style:--i={Math.min(i, 11)}>
+                  <button type="button" class="art" onclick={() => openDetail(item.id)}>
+                    {#if item.cover_url}<img src={item.cover_url} alt={item.title_zh} loading="lazy" decoding="async" onerror={recoverCoverOnProxyError} />{/if}
+                    <span class="badges">
+                      <i class="r2">{item.hosting_label ?? '高速专线'}</i>
+                      {#if item.chapters_count}<i>{item.chapters_count} 章节</i>{/if}
+                    </span>
+                    <span class="badge-score mono"><ThumbsUp size={11} />{Math.round(item.rank_score * 100)}%</span>
+                  </button>
+                  <div class="info">
+                    <button type="button" class="title" onclick={() => openDetail(item.id)}><span>{item.title_zh}</span></button>
+                    <p class="byline">
+                      {item.title_en}
+                      {#if item.author_name && item.author_name !== item.uploader?.display_name}
+                        · 原作者 {item.author_name}
+                      {/if}
+                    </p>
+                    {#if item.uploader}
                       <button
                         type="button"
-                        class="dl score ic-inline"
-                        title="已下载并导入，点击打开所在文件夹"
-                        onclick={() => app.reveal((cardTask.output || cardTask.dir)!)}
+                        class="card-up-btn"
+                        title={`点击查看 UP 主「${item.uploader.display_name}」的个人主页`}
+                        onclick={() => openCommunityUserProfile(item.uploader!.user_id, '返回地图社区')}
                       >
-                        <FolderOpen size={12} />已落盘
-                      </button>
-                    {:else}
-                      <button type="button" class="dl" onclick={() => downloadMapToFolder(item.id)}>
-                        <Download size={13} />{mib(item.file_size_bytes ?? 0)}
+                        <CommunityAvatar avatar={item.uploader.avatar} name={item.uploader.display_name} size={20} />
+                        <span class="card-up-tag">UP</span>
+                        <span class="card-up-name">{item.uploader.display_name}</span>
                       </button>
                     {/if}
+                    <div class="foot">
+                      <span class="stats mono">
+                        <Eye size={11} />{item.view_count}
+                        <span class="ic-inline"><Download size={11} />{item.valid_download_count}</span>
+                      </span>
+                      {#if requestingModIds[item.id]}
+                        <span class="dl mono">准备中…</span>
+                      {:else if cardTask && ['queued', 'running', 'verifying'].includes(cardTask.state)}
+                        <button type="button" class="dl mono" onclick={() => (app.downloadsOpen = true)}>
+                          {cardTask.state === 'verifying' ? '导入中' : `${cardPct ?? 0}%`}
+                        </button>
+                      {:else if cardTask?.state === 'done' && (cardTask.output || cardTask.dir)}
+                        <button
+                          type="button"
+                          class="dl score ic-inline"
+                          title="已下载并导入，点击打开所在文件夹"
+                          onclick={() => app.reveal((cardTask.output || cardTask.dir)!)}
+                        >
+                          <FolderOpen size={12} />已落盘
+                        </button>
+                      {:else}
+                        <button type="button" class="dl" onclick={() => downloadMapToFolder(item.id)}>
+                          <Download size={13} />{mib(item.file_size_bytes ?? 0)}
+                        </button>
+                      {/if}
+                    </div>
                   </div>
-                </div>
-              </article>
-            {/each}
+                </article>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="pagination">
+            <div class="page-nav">
+              <button
+                type="button"
+                class="btn"
+                disabled={result.page <= 1}
+                onclick={() => browse({ page: Math.max(1, query.page - 1) })}
+              >
+                <ArrowLeft size={14} />上一页
+              </button>
+              <div class="page-nums">
+                {#each Array.from({ length: totalPages }, (_, idx) => idx + 1) as p (p)}
+                  {#if totalPages <= 7 || p === 1 || p === totalPages || Math.abs(p - result.page) <= 1}
+                    <button
+                      type="button"
+                      class="page-num mono"
+                      class:on={p === result.page}
+                      onclick={() => { if (p !== result!.page) void browse({ page: p }); }}
+                    >
+                      {p}
+                    </button>
+                  {:else if p === result.page - 2 || p === result.page + 2}
+                    <span class="page-dots mono">…</span>
+                  {/if}
+                {/each}
+              </div>
+              <button
+                type="button"
+                class="btn"
+                disabled={result.page >= totalPages}
+                onclick={() => browse({ page: Math.min(totalPages, query.page + 1) })}
+              >
+                下一页<ArrowRight size={14} />
+              </button>
+            </div>
+
+            <div class="page-size-box">
+              <span class="muted">每页显示</span>
+              <select
+                aria-label="每页显示地图数量"
+                class="page-size-select"
+                value={customPageSizeEditing ? 'custom' : String(currentPageSize)}
+                onchange={(e) => handlePageSizeSelect(e.currentTarget.value)}
+              >
+                {#each PAGE_SIZE_PRESETS as sz (sz)}
+                  <option value={String(sz)}>{sz} 张 / 页</option>
+                {/each}
+                <option value="custom">自定义 ({MIN_HUB_PAGE_SIZE}~{MAX_HUB_PAGE_SIZE})</option>
+              </select>
+              {#if customPageSizeEditing}
+                <form
+                  class="custom-size-form"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    commitCustomPageSize();
+                  }}
+                >
+                  <input
+                    type="number"
+                    class="custom-size-input mono"
+                    min={MIN_HUB_PAGE_SIZE}
+                    max={MAX_HUB_PAGE_SIZE}
+                    aria-label="自定义每页张数"
+                    bind:value={customPageSizeDraft}
+                    onblur={commitCustomPageSize}
+                  />
+                  <span class="muted">张 (上限 {MAX_HUB_PAGE_SIZE})</span>
+                </form>
+              {/if}
+            </div>
           </div>
         {/if}
       {/if}
@@ -1382,14 +1997,167 @@
   </div>
 {/if}
 
-<!-- 唯一节点测速入口 / 图单同步码 / 投稿地图弹窗 -->
+<!-- 玩家求图 / Steam 创意工坊收录轻弹窗 -->
+{#if activeModal === 'map_request'}
+  <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
+    <div class="modal-card" style="max-width:560px;width:92vw;">
+      <div class="m-head">
+        <h3 class="ic-inline"><Sparkles size={16} style="color:var(--md-primary);" />求图收录 · 贴工坊链接直达</h3>
+        <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
+      </div>
+
+      <p class="muted" style="margin:0 0 12px;line-height:1.6;">
+        直接粘贴 <b>Steam 创意工坊链接 / ID</b> 或输入三方战役中文名，多人求图会自动排前并优先打包测试上架高速直链库（代传地图保留原作者署名，数据从 0 起步）。
+      </p>
+
+      <form onsubmit={handleSubmitMapRequest} style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label for="map-req-url" style="font-size:12.5px;color:var(--fg-muted, rgba(255,255,255,.78));">
+            Steam 创意工坊链接 / ID 或地图名 <span style="color:#f87171;">*</span>
+          </label>
+          <input
+            id="map-req-url"
+            type="text"
+            bind:value={mapRequestInput}
+            maxlength="240"
+            placeholder="例如：https://steamcommunity.com/sharedfiles/filedetails/?id=3865278406 或 洞穴之旅"
+            style="width:100%;height:38px;box-sizing:border-box;padding:0 12px;border-radius:10px;border:1px solid var(--md-outline-variant, rgba(255,255,255,.16));background:rgb(6 14 11 / 0.55);color:inherit;font-size:13px;"
+          />
+          {#if detectedRequestWorkshopId}
+            <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:#34d399;">
+              <Link size={12} />
+              <span>已自动识别 Steam 创意工坊 ID：<code class="mono">{detectedRequestWorkshopId}</code></span>
+            </div>
+          {/if}
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <label for="map-req-note" style="font-size:12.5px;color:var(--fg-muted, rgba(255,255,255,.78));">
+            补充说明（可选，如版本号 / 是否有汉化版）
+          </label>
+          <input
+            id="map-req-note"
+            type="text"
+            bind:value={mapRequestNote}
+            maxlength="200"
+            placeholder="例如：v2.1 最新修复版 / 需要联机前置包"
+            style="width:100%;height:36px;box-sizing:border-box;padding:0 12px;border-radius:10px;border:1px solid var(--md-outline-variant, rgba(255,255,255,.14));background:rgb(6 14 11 / 0.4);color:inherit;font-size:12.5px;"
+          />
+        </div>
+
+        {#if mapRequestResult}
+          {#if mapRequestResult.already_exists && mapRequestResult.existing_mod_id}
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);font-size:12.5px;">
+              <span class="ic-inline" style="color:#4ade80;">
+                <CircleCheck size={14} />该工坊地图已收录：<b>《{mapRequestResult.existing_title_zh}》</b>
+              </span>
+              <button
+                type="button"
+                class="btn sm primary"
+                onclick={() => {
+                  const mid = mapRequestResult!.existing_mod_id!;
+                  activeModal = null;
+                  void openDetail(mid);
+                }}
+              >
+                立即查看
+              </button>
+            </div>
+          {:else}
+            <div style="display:flex;align-items:center;gap:6px;padding:10px 12px;border-radius:10px;background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);font-size:12.5px;color:#4ade80;">
+              <CircleCheck size={14} />
+              <span>
+                {mapRequestMsg || '已加入收录队列'}
+                {#if mapRequestResult.request_count > 1}（已有 {mapRequestResult.request_count} 位玩家求图）{/if}
+              </span>
+            </div>
+          {/if}
+        {/if}
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;flex-wrap:wrap;">
+          <button
+            type="button"
+            class="btn sm ghost"
+            onclick={() => {
+              activeModal = null;
+              openQqGroupModal(true);
+            }}
+          >
+            <MessageCircle size={13} />也可进 QQ 群 {OFFICIAL_QQ_GROUP} 催更
+          </button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn" onclick={() => (activeModal = null)}>取消</button>
+            <button
+              type="submit"
+              class="btn primary"
+              disabled={mapRequestSubmitting || !mapRequestInput.trim()}
+            >
+              <Sparkles size={13} />{mapRequestSubmitting ? '提交中…' : '提交收录请求'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+<!-- 唯一节点测速入口 & 全局智能网络选路面板 -->
 {#if activeModal === 'speed_bench'}
   <div class="modal-mask" role="dialog" aria-modal="true" tabindex="-1" onclick={(e) => { if (e.target === e.currentTarget) activeModal = null; }} onkeydown={() => {}}>
     <div class="modal-card wide">
       <div class="m-head">
-        <h3 class="ic-inline"><Zap size={16} style="color:var(--md-primary);" />高速下载节点 8 线程连接测速</h3>
+        <h3 class="ic-inline"><Zap size={16} style="color:var(--md-primary);" />全局智能线路与 8 线程节点测速</h3>
         <button type="button" class="btn sm ghost" onclick={() => (activeModal = null)}>✕</button>
       </div>
+
+      <div style="padding:12px 14px;border-radius:14px;background:rgb(6 14 11 / 0.52);border:1px solid rgb(152 251 211 / 0.16);margin-bottom:14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div>
+            <b style="font-size:13px;color:var(--fg);">全局线路状态：{globalNetworkRoute.summary}</b>
+            <p class="muted" style="margin:2px 0 0;">
+              同时作用于客户端在线更新、地图社区浏览与大包多线程下载（网络变化及每 30 分钟空闲自动重选最优）
+            </p>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            {#each [['auto', '自动择优'], ['direct', '固定直连'], ['proxy', '固定代理']] as [pol, lbl] (pol)}
+              <button
+                type="button"
+                class="btn sm"
+                class:primary={globalNetworkRoute.policy === pol}
+                disabled={globalNetworkRoute.probing}
+                onclick={() => probeGlobalNetworkRoute('manual', pol as NetworkRoutePolicy)}
+              >
+                {lbl}
+              </button>
+            {/each}
+            <button
+              type="button"
+              class="btn sm ghost"
+              disabled={globalNetworkRoute.probing}
+              onclick={() => probeGlobalNetworkRoute('manual')}
+            >
+              {globalNetworkRoute.probing ? '竞速探测中…' : '重新竞速'}
+            </button>
+          </div>
+        </div>
+        {#if globalNetworkRoute.proxyDetected}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12px;">
+            <div style="padding:8px 11px;border-radius:10px;background:rgb(255 255 255 / 0.04);">
+              <span class="muted">国内直连实测：</span>
+              <b class="mono" style="margin-left:6px;">
+                {globalNetworkRoute.apiDirectMs !== null ? `${globalNetworkRoute.apiDirectMs} ms` : '超时'} · {formatRouteSpeed(globalNetworkRoute.dlDirectBps)}
+              </b>
+            </div>
+            <div style="padding:8px 11px;border-radius:10px;background:rgb(255 255 255 / 0.04);">
+              <span class="muted">本机代理 ({globalNetworkRoute.proxyUrl})：</span>
+              <b class="mono" style="margin-left:6px;">
+                {globalNetworkRoute.apiProxyMs !== null ? `${globalNetworkRoute.apiProxyMs} ms` : '502/不可达'} · {formatRouteSpeed(globalNetworkRoute.dlProxyBps)}
+              </b>
+            </div>
+          </div>
+        {/if}
+      </div>
+
       <div class="bench-selects">
         <label>
           <span class="muted">选择在线实包样本：</span>
@@ -1484,6 +2252,337 @@
   .badge-score { position: absolute; right: 8px; top: 8px; color: var(--md-primary); font-weight: 600; pointer-events: none; display: inline-flex; align-items: center; gap: 4px; }
   .stats { display: inline-flex; align-items: center; gap: 8px; }
   .score { color: var(--md-primary); }
+  .hub-filters {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 10px 0 !important;
+  }
+  .hub-filter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .hub-filter-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .hub-chips {
+    flex-wrap: wrap;
+    overflow-x: visible !important;
+    row-gap: 6px;
+  }
+  .view-seg button {
+    width: 30px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
+  }
+  .active-tag-reset {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 8px;
+    border-radius: 99px;
+    font-size: 11.5px;
+    color: var(--md-on-primary-container);
+    background: var(--md-primary-container);
+  }
+  .active-tag-reset:hover {
+    filter: brightness(1.08);
+  }
+
+  /* ---------- 丰富详情行视图（Row View） ---------- */
+  .rows-list {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .rows-list.fresh .row-card {
+    animation: rise 260ms var(--ease-out) backwards;
+    animation-delay: calc(var(--i) * 24ms);
+  }
+  .row-card {
+    display: grid;
+    grid-template-columns: 196px minmax(0, 1fr) auto;
+    gap: 16px;
+    align-items: center;
+    padding: 11px 16px 11px 12px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--md-surface-container-high) 66%, rgb(12 22 18 / 0.46));
+    backdrop-filter: blur(18px) saturate(145%);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 12px 26px -16px rgb(0 0 0 / 0.42);
+    transition: border-color var(--dur), transform 220ms var(--ease-out);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .row-card:not(.skeleton):hover {
+      border-color: color-mix(in srgb, var(--md-primary) 52%, rgb(255 255 255 / 0.22));
+      transform: translateY(-1px);
+    }
+  }
+  .row-art {
+    position: relative;
+    display: block;
+    width: 196px;
+    aspect-ratio: 16 / 9;
+    border-radius: 11px;
+    overflow: hidden;
+    background: var(--md-surface-container-high);
+    flex: none;
+  }
+  .row-art img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 320ms var(--ease-out);
+  }
+  .row-card:hover .row-art img {
+    transform: scale(1.04);
+  }
+  .row-art-sub {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    line-height: 20px;
+    color: var(--fg);
+    background: color-mix(in srgb, var(--md-surface) 86%, transparent);
+    pointer-events: none;
+  }
+  .row-skel-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 4px 0;
+  }
+  .row-main {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .row-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .row-title {
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--fg);
+    text-align: left;
+    transition: color var(--dur);
+  }
+  .row-title:hover {
+    color: var(--md-primary);
+  }
+  .row-en {
+    font-size: 12px;
+    color: var(--fg-3);
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .row-pill {
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 20px;
+    background: rgb(255 255 255 / 0.05);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    color: var(--fg-2);
+    white-space: nowrap;
+  }
+  .row-pill.zh {
+    background: rgb(16 185 129 / 0.18);
+    border-color: rgb(52 211 153 / 0.36);
+    color: #a7f3d0;
+    font-weight: 550;
+  }
+  .row-pill.ok {
+    background: color-mix(in srgb, var(--md-secondary-container) 72%, transparent);
+    border-color: color-mix(in srgb, var(--md-primary) 30%, transparent);
+    color: var(--md-on-secondary-container);
+  }
+  .row-summary {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--fg-2);
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .row-meta-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 1px;
+  }
+  .row-meta-tags .card-up-btn {
+    margin: 0;
+  }
+  .row-orig-author {
+    font-size: 11.5px;
+    color: var(--fg-3);
+  }
+  .row-tags {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .row-tag {
+    height: 21px;
+    padding: 0 8px;
+    border-radius: 99px;
+    font-size: 11px;
+    color: var(--fg-3);
+    background: rgb(255 255 255 / 0.035);
+    border: 1px solid rgb(255 255 255 / 0.08);
+    transition: all 150ms ease;
+  }
+  .row-tag:hover, .row-tag.on {
+    color: var(--md-on-secondary-container);
+    background: var(--md-secondary-container);
+    border-color: transparent;
+  }
+  .row-side {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    padding-left: 12px;
+    border-left: 1px solid var(--line-soft);
+    min-width: 178px;
+  }
+  .row-kpis {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--fg-3);
+  }
+  .row-score {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--md-primary);
+    font-weight: 650;
+  }
+  .row-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .row-dl-btn {
+    height: 30px;
+    padding: 0 13px;
+    background: var(--md-surface-container-high);
+    border-color: var(--line);
+  }
+
+  .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin: 26px 0 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-soft);
+    color: var(--fg-2);
+    font-size: 12px;
+  }
+  .page-nav {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .pagination .btn:disabled { opacity: 0.4; cursor: default; pointer-events: none; }
+  .page-nums { display: inline-flex; align-items: center; gap: 6px; }
+  .page-num {
+    min-width: 30px; height: 30px; padding: 0 8px; border-radius: 9px; font-size: 12px;
+    background: color-mix(in srgb, var(--md-surface-container-high) 76%, transparent);
+    border: 1px solid var(--line-soft); color: var(--fg-2);
+    transition: background var(--dur), border-color var(--dur), color var(--dur);
+  }
+  .page-num:hover:not(.on) { background: var(--hover); color: var(--fg); border-color: var(--line); }
+  .page-num.on { background: var(--md-primary); border-color: var(--md-primary); color: var(--md-on-primary); font-weight: 600; }
+  .page-dots { color: var(--fg-3); padding: 0 2px; }
+  .page-size-box {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .page-size-select {
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    background: color-mix(in srgb, var(--md-surface-container-high) 80%, transparent);
+    border: 1px solid var(--line-soft);
+    color: var(--fg-2);
+    cursor: pointer;
+  }
+  .page-size-select:hover {
+    border-color: var(--line);
+    color: var(--fg);
+  }
+  .custom-size-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .custom-size-input {
+    width: 58px;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 9px;
+    font-size: 12px;
+    text-align: center;
+    background: var(--bg-1);
+    border: 1px solid var(--line);
+  }
+  @media (max-width: 860px) {
+    .row-card {
+      grid-template-columns: 152px minmax(0, 1fr);
+    }
+    .row-art {
+      width: 152px;
+    }
+    .row-side {
+      grid-column: 1 / -1;
+      flex-direction: row;
+      align-items: center;
+      border-left: 0;
+      border-top: 1px solid var(--line-soft);
+      padding-left: 0;
+      padding-top: 8px;
+    }
+  }
   .empty { display: flex; align-items: center; flex-direction: column; justify-content: center; min-height: 280px; gap: 10px; text-align: center; color: var(--fg-3); }
   .empty-ic { display: grid; place-items: center; width: 52px; height: 52px; border: 1px solid var(--line-strong); border-radius: 50%; color: var(--fg-2); }
 
@@ -1968,5 +3067,9 @@
   }
   .sub-row.notif-highlight {
     padding: 6px 8px;
+  }
+  .rows-list .row-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 138px;
   }
 </style>

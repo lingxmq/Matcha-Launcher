@@ -33,12 +33,18 @@
   import History from '@lucide/svelte/icons/history';
   import ShieldCheck from '@lucide/svelte/icons/shield-check';
   import Tag from '@lucide/svelte/icons/tag';
+  import SafehouseTip from '../components/SafehouseTip.svelte';
   import Eye from '@lucide/svelte/icons/eye';
+  import Tent from '@lucide/svelte/icons/tent';
   import Menu from '../components/Menu.svelte';
   import Toggle from '../components/Toggle.svelte';
   import type { MenuItem, MenuState } from '../components/menu';
   import LaunchMode from '../components/LaunchMode.svelte';
+  import CampServersPage from '../servers/CampServersPage.svelte';
+  import { serverPresets, matchesPartnerPreset, type PartnerServerPreset } from '../servers/presets.svelte';
   import { app, LOOSE } from '../stores/app.svelte';
+  import { windowState } from '../stores/window-state.svelte';
+  import { prefs } from '../stores/prefs.svelte';
   import {
     serverApi,
     type FriendServer,
@@ -62,22 +68,15 @@
   type SortField = 'ping' | 'players' | 'name' | 'game' | 'map' | 'recent';
   type SortDir = 'asc' | 'desc';
 
-  // 1:1 映射 openserverbrowser 常用原生标签
-  const NATIVE_TAG_CHIPS: { tag: string; label: string }[] = [
+  // 1:1 映射 openserverbrowser 常用原生标签（支持云端热更新字典）
+  const nativeTagChips = $derived([
     { tag: '', label: '全部标签' },
-    { tag: 'coop', label: '战役 coop' },
-    { tag: 'realism', label: '写实 realism' },
-    { tag: 'versus', label: '对抗 versus' },
-    { tag: 'survival', label: '生还 survival' },
-    { tag: 'scavenge', label: '清道夫 scavenge' },
-    { tag: 'multislots', label: '多人/多特' },
-    { tag: 'Anne', label: 'Anne / 药役' },
-    { tag: 'PureCoop', label: 'PureCoop 纯净' },
-    { tag: '100tick', label: '100tick 高刷' },
-    { tag: 'rpg', label: 'RPG 改服' },
-    { tag: 'gravity', label: 'gravity' },
-    { tag: 'secure', label: 'VAC 安全' },
-  ];
+    ...serverPresets.nativeTags.map((t) => ({ tag: t.tag, label: t.label })),
+  ]);
+  let selectedPartnerId = $state('');
+  const selectedPartner = $derived(
+    selectedPartnerId ? serverPresets.partnerServers.find((p) => p.id === selectedPartnerId) ?? null : null,
+  );
 
   const read = <T,>(key: string, fallback: T): T => {
     try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
@@ -86,6 +85,18 @@
     try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore */ }
   };
 
+  let uiMode = $state<'classic' | 'camp'>(prefs.serverDefaultView === 'camp' ? 'camp' : 'classic');
+  let viewPickerOpen = $state(!prefs.serverViewPrompted);
+  function chooseDefaultView(next: 'classic' | 'camp') {
+    prefs.serverDefaultView = next;
+    prefs.serverViewPrompted = true;
+    uiMode = next;
+    viewPickerOpen = false;
+  }
+  function dismissViewPicker() {
+    prefs.serverViewPrompted = true;
+    viewPickerOpen = false;
+  }
   let browserTab = $state<ServerBrowserTab>(read<ServerBrowserTab>('flare.servers.browserTab.v3', 'internet'));
   let view = $state<string>(read<string>('flare.servers.collView', ALL));
   let sortField = $state<SortField>(read<SortField>('flare.servers.sortField.v3', 'players'));
@@ -96,7 +107,16 @@
   let lowPing = $state<boolean>(read('flare.servers.lowPing', false));
   let autoRefresh = $state<boolean>(read('flare.servers.auto', false));
 
-  $effect(() => write('flare.servers.browserTab.v3', browserTab));
+  $effect(() => {
+    write('flare.servers.browserTab.v3', browserTab);
+    if (browserTab !== 'internet' && browserTab !== 'custom' && selectedPartnerId) {
+      selectedPartnerId = '';
+      if (fullScanAbortedForPartner || !discovery || discovery.internet.length < 500) {
+        fullScanAbortedForPartner = false;
+        void refreshDiscovery(true);
+      }
+    }
+  });
   $effect(() => write('flare.servers.collView', view));
   $effect(() => write('flare.servers.sortField.v3', sortField));
   $effect(() => write('flare.servers.sortDir.v3', sortDir));
@@ -161,8 +181,11 @@
   }
 
   // ---------- 实时流式数据抓取状态（120ms 微批刷出 + 扫描期防跳行 + 完成后汇总刷新） ----------
-  let discovery = $state<ServerDiscoverySnapshot | null>(null);
+  // 使用 $state.raw 避免对 20,000+ 台服务器对象与 tags 数组做深层 Proxy 包装（减少 ~30 万个响应式信号分配）
+  let discovery = $state.raw<ServerDiscoverySnapshot | null>(null);
   let discovering = $state(false);
+  let partnerProbing = $state(false);
+  let fullScanAbortedForPartner = false;
   let streaming = $state(false);
   let discoverErr = $state('');
   let scanProgress = $state<{ probed: number; probeTotal: number; online: number }>({
@@ -173,12 +196,13 @@
   let activeRunId = 0;
   // 利用 JS Map 原生保留首次插入顺序的特性：已上屏服务器原地刷新延迟/人数不跳行，新到达服务器顺滑往后追加
   const streamInternetMap = new Map<string, DiscoveredServer>();
+  const streamCustomMap = new Map<string, DiscoveredServer>();
   const streamFavMap = new Map<string, DiscoveredServer>();
   // 单例中文排序器（20,000+ 行中文排序从 ~1800ms 提速至 ~18ms）+ 可视区本机按需补测延迟记录
   const zhCollator = new Intl.Collator('zh-CN');
   const probedVisibleAddrs = new Set<string>();
 
-  let friendRows = $state<FriendServer[]>([]);
+  let friendRows = $state.raw<FriendServer[]>([]);
   let friendsLoading = $state(false);
   let starringAddr = $state('');
 
@@ -205,6 +229,8 @@
   }
 
   function handleDiscoverProgress(ev: ServerDiscoverProgressEvent) {
+    // 选中合作群服且已切入群组直测模式时，忽略被中断的全网 20,000 服残余批次，避免重新锁表等待
+    if (selectedPartner && fullScanAbortedForPartner) return;
     if (ev.phase === 'start') {
       activeRunId = ev.runId;
       streaming = true;
@@ -212,6 +238,7 @@
       discoverErr = '';
       scanProgress = { probed: 0, probeTotal: 0, online: 0 };
       streamInternetMap.clear();
+      streamCustomMap.clear();
       streamFavMap.clear();
       probedVisibleAddrs.clear();
       discovery = {
@@ -240,6 +267,8 @@
       for (const srv of ev.upserts ?? []) {
         const k = srv.connectAddr || srv.addr;
         streamInternetMap.set(k, srv);
+        if (srv.isCustom) streamCustomMap.set(k, srv);
+        else streamCustomMap.delete(k);
         if (
           activeInspectRow &&
           (activeInspectRow.connectAddr === srv.connectAddr || activeInspectRow.addr === srv.addr)
@@ -255,7 +284,7 @@
       }
 
       const nextInternet = [...streamInternetMap.values()];
-      const nextCustom = nextInternet.filter((s) => s.isCustom);
+      const nextCustom = [...streamCustomMap.values()];
       const nextFavorites = ev.favorites ? [...streamFavMap.values()] : (discovery?.favorites ?? []);
       const nextHistory = ev.history ?? (discovery?.history ?? []);
 
@@ -280,12 +309,123 @@
     }
   }
 
+  function upsertLiveRowsIntoPool(liveRows: DiscoveredServer[]) {
+    if (!liveRows.length) return;
+    const byConn = new Map(liveRows.map((x) => [x.connectAddr, x]));
+    const byAddr = new Map(liveRows.map((x) => [x.addr, x]));
+    for (const lr of liveRows) {
+      const k = lr.connectAddr || lr.addr;
+      const prev = streamInternetMap.get(k);
+      const merged: DiscoveredServer = prev
+        ? {
+            ...prev,
+            ...lr,
+            ...(prev.lastPlayed ? { lastPlayed: prev.lastPlayed } : {}),
+            ...(prev.steamFavorite ? { steamFavorite: true } : {}),
+          }
+        : lr;
+      streamInternetMap.set(k, merged);
+      if (merged.isCustom) streamCustomMap.set(k, merged);
+      probedVisibleAddrs.add(lr.addr);
+      if (
+        activeInspectRow &&
+        (activeInspectRow.connectAddr === lr.connectAddr || activeInspectRow.addr === lr.addr)
+      ) {
+        activeInspectRow = fromDiscovered(merged);
+      }
+    }
+
+    const base = discovery ?? {
+      internet: [],
+      custom: [],
+      favorites: [],
+      history: [],
+      scannedCount: 0,
+      onlineCount: 0,
+      refreshedAt: new Date().toISOString(),
+    };
+    const upsertArr = (arr: DiscoveredServer[], onlyCustom = false) => {
+      const matched = new Set<string>();
+      const next = arr.map((it) => {
+        const hit = byConn.get(it.connectAddr) ?? byAddr.get(it.addr);
+        if (!hit) return it;
+        matched.add(hit.connectAddr);
+        return {
+          ...it,
+          ...hit,
+          ...(it.lastPlayed ? { lastPlayed: it.lastPlayed } : {}),
+          ...(it.steamFavorite ? { steamFavorite: true } : {}),
+        };
+      });
+      for (const lr of liveRows) {
+        if (!matched.has(lr.connectAddr) && (!onlyCustom || lr.isCustom)) {
+          next.push(lr);
+        }
+      }
+      return next;
+    };
+
+    const nextInternet = upsertArr(base.internet, false);
+    discovery = {
+      ...base,
+      internet: nextInternet,
+      custom: upsertArr(base.custom, true),
+      scannedCount: Math.max(base.scannedCount, nextInternet.length),
+      onlineCount: nextInternet.length,
+      refreshedAt: new Date().toISOString(),
+    };
+  }
+
+  async function probePartnerIps(ips: string[]) {
+    const clean = [...new Set(ips.map((x) => x.trim()).filter(Boolean))];
+    if (!clean.length) return;
+    partnerProbing = true;
+    try {
+      const liveRows = await serverApi.probePings(clean);
+      upsertLiveRowsIntoPool(liveRows);
+    } catch {
+      // ignore transient UDP probe error
+    } finally {
+      partnerProbing = false;
+    }
+  }
+
+  function togglePartnerPreset(p: PartnerServerPreset) {
+    const active = selectedPartnerId === p.id;
+    if (active) {
+      selectedPartnerId = '';
+      // 若此前为了秒查群服中断了全网 20,000 服扫描，取消选中时自动在后台补齐完整列表
+      if (fullScanAbortedForPartner || !discovery || discovery.internet.length < 500) {
+        fullScanAbortedForPartner = false;
+        void refreshDiscovery(true);
+      }
+      return;
+    }
+
+    selectedPartnerId = p.id;
+    if (browserTab !== 'internet' && browserTab !== 'custom') {
+      browserTab = 'internet';
+    }
+    // 正在刷 20,000 服时立即停止全网等待，仅针对该合作群服发起 ~40ms 直连探测
+    if (streaming || discovering) {
+      fullScanAbortedForPartner = true;
+      streaming = false;
+      discovering = false;
+      void serverApi.cancelDiscover().catch(() => {});
+    }
+    if (p.ips?.length) {
+      void probePartnerIps(p.ips);
+    }
+  }
+
   async function refreshDiscovery(force = false) {
     if (discovering) return;
+    fullScanAbortedForPartner = false;
     discovering = true;
     discoverErr = '';
     try {
       const finalSnap = await serverApi.discover(force);
+      if (fullScanAbortedForPartner && selectedPartner) return;
       // 全部探测完成：切换 streaming = false 触发全局最终汇总排序刷新
       streaming = false;
       discovery = finalSnap;
@@ -323,8 +463,8 @@
   }
 
   // ---------- 右侧悬浮「服务器与在线玩家详细状态」抽屉（独立快速通道，流式扫描途中随时可点） ----------
-  let activeInspectRow = $state<UnifiedRow | null>(null);
-  let inspection = $state<ServerInspection | null>(null);
+  let activeInspectRow = $state.raw<UnifiedRow | null>(null);
+  let inspection = $state.raw<ServerInspection | null>(null);
   let inspecting = $state(false);
   let inspectSeq = 0;
   let watchLive = $state(false);
@@ -365,9 +505,11 @@
                 responded: true,
               }
             : it;
-        for (const [k, v] of streamInternetMap.entries()) {
-          if (v.addr === row.addr || v.connectAddr === row.connectAddr) {
-            streamInternetMap.set(k, patchOne(v));
+        for (const m of [streamInternetMap, streamCustomMap, streamFavMap]) {
+          for (const [k, v] of m.entries()) {
+            if (v.addr === row.addr || v.connectAddr === row.connectAddr) {
+              m.set(k, patchOne(v));
+            }
           }
         }
         const patchList = (arr: DiscoveredServer[]) => arr.map(patchOne);
@@ -416,7 +558,7 @@
     if (!watchLive || !activeInspectRow) return;
     const targetRow = activeInspectRow;
     const timer = setInterval(() => {
-      if (!document.hidden && activeInspectRow) {
+      if (!windowState.suspended && !document.hidden && activeInspectRow) {
         void inspectRow(targetRow, true);
       }
     }, 5000);
@@ -525,11 +667,17 @@
     return out;
   }
 
+  const plainRowCache = new WeakMap<DiscoveredServer, UnifiedRow>();
+
   function fromDiscovered(d: DiscoveredServer): UnifiedRow {
     const sv = findSavedAddr(d.addr, d.connectAddr);
+    if (!sv) {
+      const cached = plainRowCache.get(d);
+      if (cached) return cached;
+    }
     const meta = getDiscoveredMeta(d);
     const customLabel = sv?.label || '';
-    return {
+    const row: UnifiedRow = {
       key: `${d.connectAddr}|${d.addr}`,
       savedId: sv?.id,
       addr: d.addr,
@@ -553,6 +701,8 @@
       _tagBlob: meta.tagBlob,
       _searchBlob: customLabel ? `${customLabel.toLowerCase()} ${meta.searchBlob}` : meta.searchBlob,
     };
+    if (!sv) plainRowCache.set(d, row);
+    return row;
   }
 
   function fromSavedServer(s: Server): UnifiedRow {
@@ -640,6 +790,7 @@
   });
 
   function matchRow(r: UnifiedRow): boolean {
+    if (selectedPartner && !matchesPartnerPreset(r, selectedPartner)) return false;
     if (mode !== '全部' && r.mode !== mode) return false;
     if (hideEmpty && r.players <= 0) return false;
     if (hideFull && r.maxPlayers > 0 && r.players >= r.maxPlayers) return false;
@@ -696,7 +847,7 @@
   }
 
   const isStreamingTab = $derived(
-    streaming && (browserTab === 'internet' || browserTab === 'custom' || browserTab === 'favorites'),
+    !selectedPartner && streaming && (browserTab === 'internet' || browserTab === 'custom' || browserTab === 'favorites'),
   );
 
   const unifiedSortedRows = $derived.by((): UnifiedRow[] => {
@@ -751,14 +902,16 @@
           const byAddr = new Map(liveRows.map((x) => [x.addr, x]));
           for (const lr of liveRows) {
             const k = lr.connectAddr || lr.addr;
-            if (streamInternetMap.has(k)) {
-              const prev = streamInternetMap.get(k)!;
-              streamInternetMap.set(k, {
-                ...prev,
-                ...lr,
-                ...(prev.lastPlayed ? { lastPlayed: prev.lastPlayed } : {}),
-                ...(prev.steamFavorite ? { steamFavorite: true } : {}),
-              });
+            for (const m of [streamInternetMap, streamCustomMap, streamFavMap]) {
+              if (m.has(k)) {
+                const prev = m.get(k)!;
+                m.set(k, {
+                  ...prev,
+                  ...lr,
+                  ...(prev.lastPlayed ? { lastPlayed: prev.lastPlayed } : {}),
+                  ...(prev.steamFavorite ? { steamFavorite: true } : {}),
+                });
+              }
             }
           }
           const patchArr = (arr: DiscoveredServer[]) =>
@@ -802,6 +955,17 @@
         await serverApi.favoriteDiscovered(r.addr, r.connectAddr, '');
         await app.refresh();
         app.toast(`已加入收藏 · ${r.name}`);
+      }
+      if (
+        activeInspectRow &&
+        (activeInspectRow.addr === r.addr || activeInspectRow.connectAddr === r.connectAddr)
+      ) {
+        const latestSaved = findSavedAddr(r.addr, r.connectAddr);
+        activeInspectRow = {
+          ...activeInspectRow,
+          savedId: latestSaved?.id,
+          starred: latestSaved ? latestSaved.favorite : !r.starred,
+        };
       }
     } catch (e) {
       app.toast(errorText(e));
@@ -1022,21 +1186,29 @@
   function handleRefreshCurrent() {
     if (browserTab === 'collections') void app.refreshServers();
     else if (browserTab === 'friends') void refreshFriends();
+    else if (selectedPartner?.ips?.length) void probePartnerIps(selectedPartner.ips);
     else void refreshDiscovery(true);
     if (activeInspectRow) void inspectRow(activeInspectRow, true);
   }
 
   function resetAllFilters() {
+    const resumeFull = Boolean(selectedPartnerId && (fullScanAbortedForPartner || !discovery || discovery.internet.length < 500));
     q = '';
     tagFilter = '';
+    selectedPartnerId = '';
     mode = '全部';
     hideEmpty = false;
     hideFull = false;
     noPassword = false;
     lowPing = false;
+    if (resumeFull) {
+      fullScanAbortedForPartner = false;
+      void refreshDiscovery(true);
+    }
   }
 
   function onWindowKeydown(e: KeyboardEvent) {
+    if (uiMode === 'camp') return;
     if (e.key === 'Escape' && activeInspectRow && !menu && !app.confirmation) {
       e.preventDefault();
       closeInspector();
@@ -1044,6 +1216,10 @@
   }
 
   onMount(() => {
+    void serverPresets.load().then(() => {
+      const allPartnerIps = serverPresets.partnerServers.flatMap((p) => p.ips ?? []);
+      if (allPartnerIps.length) void probePartnerIps(allPartnerIps);
+    });
     const offProgress = onBridgeEvent((event) => {
       if (event.type === 'servers_discover_progress') {
         handleDiscoverProgress(event as ServerDiscoverProgressEvent);
@@ -1053,7 +1229,7 @@
     void refreshFriends();
     void app.refreshServers();
     const timer = setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+      if (windowState.suspended || app.game?.running || document.visibilityState !== 'visible') return;
       if (autoRefresh) handleRefreshCurrent();
     }, 30000);
     return () => {
@@ -1065,6 +1241,9 @@
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#if uiMode === 'camp'}
+  <CampServersPage onSwitchClassic={() => (uiMode = 'classic')} onOpenViewPicker={() => (viewPickerOpen = true)} />
+{:else}
 <section class="servers-hub" aria-label="求生之路 2 原生同源服务器浏览器">
   <!-- 顶部六大来源导航条 -->
   <div class="top-island">
@@ -1098,9 +1277,11 @@
     </div>
 
     <div class="top-right-ops">
-      <span class="emerald-status" class:scanning={discovering || app.serversRefreshing}>
+      <span class="emerald-status" class:scanning={discovering || partnerProbing || app.serversRefreshing}>
         <i class="breath"></i>
-        {#if streaming && onlineTotal > 0}
+        {#if selectedPartner}
+          {selectedPartner.label} · {unifiedSortedRows.length} 台在线 · {unifiedSortedRows.reduce((n, r) => n + (r.responded ? r.players : 0), 0)} 名玩家
+        {:else if streaming && onlineTotal > 0}
           实时刷出 {onlineTotal} 台 · 测速 {scanProgress.probed}/{scanProgress.probeTotal || '…'} · {activePlayersTotal} 人
         {:else if discovering || app.serversRefreshing}
           正在发起原生服务器扫描…
@@ -1109,12 +1290,18 @@
         {/if}
       </span>
       <LaunchMode />
+      <button class="btn tonal sm-h" title="切换至 3D 篝火营地服务器视图" data-sfx="tab" onclick={() => (uiMode = 'camp')}>
+        <Tent size={13} />篝火营地
+      </button>
+      <button class="btn sm-h" title="配置进入服务器页时的默认显示视图" data-sfx="open" onclick={() => (viewPickerOpen = true)}>
+        默认视图
+      </button>
       <button class="btn primary sm-h" onclick={quickJoinCurrent} disabled={!unifiedSortedRows.length}>
         <Zap size={13} />快速加入
       </button>
-      <button class="btn sm-h" onclick={handleRefreshCurrent} disabled={discovering || app.serversRefreshing}>
-        <RefreshCw size={13} class={discovering || app.serversRefreshing ? 'spin' : ''} />
-        {discovering || app.serversRefreshing ? '刷新中' : '刷新'}
+      <button class="btn sm-h" onclick={handleRefreshCurrent} disabled={discovering || partnerProbing || app.serversRefreshing}>
+        <RefreshCw size={13} class={discovering || partnerProbing || app.serversRefreshing ? 'spin' : ''} />
+        {discovering || partnerProbing || app.serversRefreshing ? '刷新中' : '刷新'}
       </button>
       <button class="btn tonal sm-h" class:on={addOpen} onclick={toggleAddBar}>
         {#if addOpen}<ChevronUp size={13} />收起{:else}<Plus size={13} />添加 IP{/if}
@@ -1221,23 +1408,44 @@
     </div>
 
     <div class="tag-pills">
-      {#each NATIVE_TAG_CHIPS as tc (tc.tag || 'all')}
+      {#each nativeTagChips as tc (tc.tag || 'all')}
         {@const active = tc.tag === '' ? !tagFilter.trim() : tagFilter.trim().toLowerCase() === tc.tag.toLowerCase()}
         <button type="button" class="tpill" class:on={active} onclick={() => toggleTagChip(tc.tag)}>{tc.label}</button>
       {/each}
 
-      {#if q || tagFilter || mode !== '全部' || hideEmpty || hideFull || noPassword || lowPing}
+      {#if q || tagFilter || selectedPartnerId || mode !== '全部' || hideEmpty || hideFull || noPassword || lowPing}
         <button type="button" class="reset-link" onclick={resetAllFilters}>重置全部筛选</button>
       {/if}
       <span class="match-count mono">
-        {#if isStreamingTab}
+        {#if selectedPartner}
+          显示 {visibleRows.length} / {unifiedSortedRows.length} 台
+        {:else if isStreamingTab}
           实时刷出中（防跳行锁定，扫完自动汇总排序） · 显示 {visibleRows.length} / {unifiedSortedRows.length} 台
         {:else}
           显示 {visibleRows.length} / 匹配 {unifiedSortedRows.length} 台（总池 {rawTabPool.length}）
         {/if}
       </span>
     </div>
-    {#if streaming}
+    {#if serverPresets.partnerServers.length > 0}
+      <div class="partner-pills">
+        <span class="partner-lbl">🔥 合作群服</span>
+        {#each serverPresets.partnerServers as p (p.id)}
+          {@const active = selectedPartnerId === p.id}
+          {@const hitCount = rawTabPool.reduce((n, r) => n + (matchesPartnerPreset(r, p) ? 1 : 0), 0)}
+          <button
+            type="button"
+            class="ppill"
+            class:on={active}
+            title={p.note || (p.qq_group ? `QQ群：${p.qq_group}` : `一键筛选「${p.label}」全部在线服务器`)}
+            onclick={() => togglePartnerPreset(p)}
+          >
+            <span>{p.label}</span>
+            {#if hitCount > 0}<i class="pcnt mono">{hitCount}</i>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if streaming && !selectedPartner}
       <div class="stream-track" aria-hidden="true">
         <i class="stream-fill" style:width={`${scanProgressPct}%`}></i>
       </div>
@@ -1296,6 +1504,7 @@
           <span class="orb"><ServerIcon size={24} /></span>
           <h3>正在实时连接求生之路 2 服务器…</h3>
           <p>首屏低延迟服务器即将逐批刷出，扫描途中即可随时点看服内玩家或直连进服</p>
+          <SafehouseTip variant="inline" intervalMs={7500} />
         </div>
       {:else if !unifiedSortedRows.length}
         <div class="empty-state">
@@ -1712,6 +1921,33 @@
 
 {#if menu}
   <Menu items={menu.items} x={menu.x} y={menu.y} onclose={closeMenu} />
+{/if}
+{/if}
+
+{#if viewPickerOpen}
+  <div class="vp-mask" role="dialog" aria-modal="true" aria-label="选择服务器页默认展示形式">
+    <div class="vp-card">
+      <div class="vp-head">
+        <div>
+          <h3>选择进入「服务器」页的默认展示</h3>
+          <p>随时可在页面右上角一键切换，或在「设置 → 启动器」里修改默认值。</p>
+        </div>
+        <button type="button" class="vp-close" aria-label="保持默认经典千服" onclick={dismissViewPicker}><X size={15} /></button>
+      </div>
+      <div class="vp-grid">
+        <button type="button" class="vp-opt" class:active={prefs.serverDefaultView === 'classic'} onclick={() => chooseDefaultView('classic')}>
+          <span class="vp-ic"><ServerIcon size={20} /></span>
+          <b>经典千服列表（默认）</b>
+          <span>零图片高帧率纯列表，原生标签与全字段穿透搜索，一眼扫千服。</span>
+        </button>
+        <button type="button" class="vp-opt camp" class:active={prefs.serverDefaultView === 'camp'} onclick={() => chooseDefaultView('camp')}>
+          <span class="vp-ic"><Tent size={20} /></span>
+          <b>3D 篝火营地</b>
+          <span>月夜营地实景，每堆篝火是一台在线服，走近围炉看实时玩家。</span>
+        </button>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <style>
@@ -2663,5 +2899,133 @@
     color: var(--fg-3);
     border-top: 1px solid var(--line-soft);
     flex: none;
+  }
+
+  .vp-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgb(6 12 10 / 0.56);
+    backdrop-filter: blur(8px);
+  }
+  .vp-card {
+    width: min(520px, 100%);
+    padding: 20px 22px 22px;
+    border-radius: 18px;
+    border: 1px solid rgb(255 255 255 / 0.14);
+    background: color-mix(in srgb, var(--bg-1) 88%, rgb(14 24 20 / 0.92));
+    box-shadow: 0 24px 64px rgb(0 0 0 / 0.45);
+  }
+  .vp-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .vp-head h3 { margin: 0 0 4px; font-size: 15.5px; font-weight: 600; color: var(--fg); }
+  .vp-head p { margin: 0; font-size: 12px; color: var(--fg-3); }
+  .vp-close {
+    width: 28px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    color: var(--fg-3);
+    cursor: pointer;
+  }
+  .vp-close:hover { background: var(--hover); color: var(--fg); }
+  .vp-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .vp-opt {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 15px 15px 16px;
+    border-radius: 14px;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    background: rgb(255 255 255 / 0.04);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+  }
+  .vp-opt:hover {
+    border-color: color-mix(in srgb, var(--md-primary) 60%, transparent);
+    background: color-mix(in srgb, var(--md-primary) 10%, transparent);
+    transform: translateY(-1px);
+  }
+  .vp-opt.active {
+    border-color: var(--md-primary);
+    background: color-mix(in srgb, var(--md-primary) 14%, transparent);
+  }
+  .vp-opt.camp:hover, .vp-opt.camp.active {
+    border-color: #f59e0b;
+    background: rgb(245 158 11 / 0.12);
+  }
+  .vp-ic {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 10px;
+    background: rgb(255 255 255 / 0.08);
+    color: var(--fg);
+  }
+  .vp-opt.camp .vp-ic { color: #fbbf24; background: rgb(245 158 11 / 0.16); }
+  .vp-opt b { font-size: 13.5px; font-weight: 600; color: var(--fg); }
+  .vp-opt span:last-child { font-size: 12px; line-height: 1.5; color: var(--fg-3); }
+
+  .partner-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: 2px;
+  }
+  .partner-lbl {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #fbbf24;
+    letter-spacing: 0.02em;
+    margin-right: 2px;
+  }
+  .ppill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 25px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgb(245 158 11 / 0.32);
+    background: rgb(245 158 11 / 0.1);
+    color: #fde68a;
+    font-size: 11.5px;
+    font-weight: 550;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+  }
+  .ppill:hover {
+    background: rgb(245 158 11 / 0.2);
+    border-color: rgb(251 191 36 / 0.6);
+  }
+  .ppill.on {
+    background: #f59e0b;
+    border-color: #fbbf24;
+    color: #1c1917;
+  }
+  .pcnt {
+    font-style: normal;
+    font-size: 10.5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.24);
+    color: inherit;
   }
 </style>

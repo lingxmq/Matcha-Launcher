@@ -3,7 +3,13 @@ import { errorRecord } from '../errors.mjs';
 import { MAX_BRIDGE_BYTES } from '../pi/limits.mjs';
 import { GameMapsBrowser } from './gamemaps-browser.mjs';
 
-const output = value => process.stdout.write(`${JSON.stringify(value)}\n`);
+let PipeClosed = false;
+process.stdout.on('error', err => {
+  if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') PipeClosed = true;
+});
+const output = value => {
+  if (!PipeClosed && !process.stdout.destroyed) process.stdout.write(`${JSON.stringify(value)}\n`);
+};
 const gamemapsBrowser = process.env.FLARE_GAMEMAPS_WEBVIEW === '1' ? new GameMapsBrowser(output) : null;
 const storageNative = gamemapsBrowser ? (action,p)=>gamemapsBrowser.request({kind:"storage",action,...p}) : null;
 // 旧名字改名要经桌面壳改下载记录，所以先接上 stdin，命令等服务建好再处理。

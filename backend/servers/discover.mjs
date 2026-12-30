@@ -307,14 +307,19 @@ function parseMasterItem(it) {
  * - Wave 1 (t = 0~500ms): Domestic priority burst (CN top 1400 + HK + TW) so low-latency & populated servers hit screen first;
  * - Wave 2 (t = 500ms~4.2s): 16 keep-alive workers progressively pull all remaining global online servers (~20,800+ servers) until online === 0.
  */
-async function streamMasterDirectoryPages(onShard) {
+async function streamMasterDirectoryPages(onShard, signal) {
   const seenConnect = new Set();
   const fullMap = new Map();
+  const ua = `Matcha/${process.env.MATCHA_APP_VERSION || '1.0.9'}`;
 
   const fetchOneShard = async (url, shardIdx, timeoutMs = 4500) => {
+    if (signal?.aborted) return { onlineInPage: 0, totalItems: 0 };
+    const reqSignal = signal
+      ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal])
+      : AbortSignal.timeout(timeoutMs);
     const res = await fetch(url, {
-      headers: { accept: 'application/json', 'user-agent': 'Matcha/1.0.4' },
-      signal: AbortSignal.timeout(timeoutMs),
+      headers: { accept: 'application/json', 'user-agent': ua },
+      signal: reqSignal,
     });
     if (!res.ok) return { onlineInPage: 0, totalItems: 0 };
     const payload = await res.json();
@@ -358,7 +363,7 @@ async function streamMasterDirectoryPages(onShard) {
   let shardCounter = priorityUrls.length;
 
   const worker = async () => {
-    while (true) {
+    while (!signal?.aborted) {
       const off = nextOffset;
       nextOffset += 100;
       if (off >= stopOffset) break;
@@ -383,21 +388,33 @@ async function streamMasterDirectoryPages(onShard) {
 }
 
 /**
- * Open a single UDPv4 socket at t=0ms that accepts incremental target enqueueing while directory pages arrive,
- * firing `onResult(liveRow)` immediately as each A2S_INFO packet returns (domestic servers respond in 18~45ms).
+ * Open a single UDPv4 socket at t=0ms with sliding-window concurrency control + dual-handshake min-RTT filtering.
+ * Prevents userspace NAT/GeoIP queue inflation when Clash TUN (Meta Tunnel) or game accelerators are active,
+ * while firing `onResult(liveRow)` immediately as each A2S_INFO packet returns (domestic servers respond in 18~60ms).
  */
 class StreamingUdpProber {
-  constructor({ maxTargets = 700, tailTimeoutMs = 860, onResult }) {
+  constructor({
+    maxTargets = 700,
+    maxInFlight = 18,
+    slotTimeoutMs = 420,
+    tailTimeoutMs = 260,
+    hardTimeoutMs = 6800,
+    onResult,
+  }) {
     this.maxTargets = maxTargets;
+    this.maxInFlight = maxInFlight;
+    this.slotTimeoutMs = slotTimeoutMs;
     this.tailTimeoutMs = tailTimeoutMs;
     this.onResult = onResult;
     this.queuedSet = new Set();
     this.sendQueue = [];
+    this.inFlight = new Set();
+    this.slotTimers = new Map();
     this.sentAt = new Map();
+    this.firstRtt = new Map();
     this.results = new Map();
     this.sock = dgram.createSocket('udp4');
     this.bound = false;
-    this.pumping = false;
     this.sealed = false;
     this.settled = false;
     this.tailTimer = null;
@@ -413,9 +430,10 @@ class StreamingUdpProber {
     this.sock.bind(0, '0.0.0.0', () => {
       this.bound = true;
       try { this.sock.setRecvBufferSize(2 * 1024 * 1024); } catch { /* optional */ }
+      try { this.sock.setSendBufferSize(512 * 1024); } catch { /* optional */ }
       this.schedulePump();
     });
-    this.hardTimer = setTimeout(() => this.finish(), 4800);
+    this.hardTimer = setTimeout(() => this.finish(), hardTimeoutMs);
   }
 
   get queuedCount() {
@@ -424,6 +442,35 @@ class StreamingUdpProber {
 
   get respondedCount() {
     return this.results.size;
+  }
+
+  setConcurrency(nextMax) {
+    if (this.settled || !Number.isFinite(nextMax) || nextMax < 1) return;
+    this.maxInFlight = Math.round(nextMax);
+    this.schedulePump();
+  }
+
+  releaseSlot(key) {
+    const tm = this.slotTimers.get(key);
+    if (tm) {
+      clearTimeout(tm);
+      this.slotTimers.delete(key);
+    }
+    this.inFlight.delete(key);
+  }
+
+  armSlotTimer(key, ms = this.slotTimeoutMs) {
+    const prev = this.slotTimers.get(key);
+    if (prev) clearTimeout(prev);
+    this.slotTimers.set(
+      key,
+      setTimeout(() => {
+        this.slotTimers.delete(key);
+        if (this.inFlight.delete(key)) {
+          this.schedulePump();
+        }
+      }, ms),
+    );
   }
 
   enqueue(addresses) {
@@ -443,67 +490,73 @@ class StreamingUdpProber {
       } catch { /* skip invalid endpoint */ }
     }
     if (added > 0) this.schedulePump();
-    else if (this.sealed && this.sendQueue.length === 0) this.armTailTimer();
+    else if (this.sealed && this.sendQueue.length === 0 && this.inFlight.size === 0) this.armTailTimer();
   }
 
   schedulePump() {
-    if (this.settled || !this.bound || this.pumping) return;
-    if (this.sendQueue.length === 0) {
-      if (this.sealed) this.armTailTimer();
-      return;
-    }
-    if (this.tailTimer) {
+    if (this.settled || !this.bound) return;
+    if (this.sendQueue.length > 0 && this.tailTimer) {
       clearTimeout(this.tailTimer);
       this.tailTimer = null;
     }
-    this.pumping = true;
-    const pumpStep = () => {
-      if (this.settled) return;
-      const count = Math.min(36, this.sendQueue.length);
-      for (let i = 0; i < count; i++) {
-        const ep = this.sendQueue.shift();
-        const key = `${ep.host}:${ep.port}`;
-        this.sentAt.set(key, performance.now());
-        try { this.sock.send(A2S_HEADER, ep.port, ep.host); } catch { /* ignore */ }
+    while (this.inFlight.size < this.maxInFlight && this.sendQueue.length > 0) {
+      const ep = this.sendQueue.shift();
+      const key = `${ep.host}:${ep.port}`;
+      this.inFlight.add(key);
+      this.sentAt.set(key, performance.now());
+      this.armSlotTimer(key, this.slotTimeoutMs);
+      try {
+        this.sock.send(A2S_HEADER, ep.port, ep.host);
+      } catch {
+        this.releaseSlot(key);
       }
-      if (this.sendQueue.length > 0) {
-        setTimeout(pumpStep, 10);
-      } else {
-        this.pumping = false;
-        if (this.sealed) this.armTailTimer();
-      }
-    };
-    pumpStep();
+    }
+    if (this.sealed && this.sendQueue.length === 0 && this.inFlight.size === 0) {
+      this.armTailTimer();
+    }
   }
 
   handleMessage(msg, rinfo) {
     if (this.settled) return;
     const key = `${rinfo.address}:${rinfo.port}`;
+    const now = performance.now();
     if (msg.length >= 9 && msg.readInt32LE(0) === -1 && msg[4] === 0x41) {
+      const tInit = this.sentAt.get(key);
+      if (tInit !== undefined) {
+        this.firstRtt.set(key, Math.max(1, now - tInit));
+      }
       const challenge = msg.subarray(5, 9);
       const pkt = Buffer.concat([A2S_HEADER, challenge]);
       this.sentAt.set(key, performance.now());
+      if (this.inFlight.has(key)) {
+        this.armSlotTimer(key, this.slotTimeoutMs);
+      }
       try { this.sock.send(pkt, rinfo.port, rinfo.address); } catch { /* ignore */ }
       return;
     }
     if (msg.length >= 22 && msg.readInt32LE(0) === -1 && msg[4] === 0x49) {
-      const t0 = this.sentAt.get(key) ?? performance.now() - 32;
-      const rtt = Math.max(1, performance.now() - t0);
+      const t0 = this.sentAt.get(key) ?? now - 32;
+      const rtt2 = Math.max(1, now - t0);
+      const rtt1 = this.firstRtt.get(key);
+      const rtt = rtt1 !== undefined ? Math.min(rtt1, rtt2) : rtt2;
+      this.releaseSlot(key);
       const parsed = parseA2sInfoPacket(msg, rinfo.address, rinfo.port, rtt);
       if (parsed) {
         parsed.isCustom = isCustomServer(parsed);
         this.results.set(key, parsed);
         this.onResult?.(parsed);
-        if (this.sealed && this.sendQueue.length === 0 && this.results.size >= this.queuedSet.size) {
-          this.finish();
-        }
       }
+      if (this.sealed && this.sendQueue.length === 0 && this.results.size >= this.queuedSet.size) {
+        this.finish();
+        return;
+      }
+      this.schedulePump();
     }
   }
 
   armTailTimer() {
     if (this.settled || this.tailTimer) return;
-    if (this.queuedSet.size === 0) {
+    if (this.queuedSet.size === 0 || this.results.size >= this.queuedSet.size) {
       this.finish();
       return;
     }
@@ -512,7 +565,7 @@ class StreamingUdpProber {
 
   sealAndWait() {
     this.sealed = true;
-    if (!this.pumping && this.sendQueue.length === 0) {
+    if (this.sendQueue.length === 0 && this.inFlight.size === 0) {
       this.armTailTimer();
     }
     return this.donePromise;
@@ -523,6 +576,9 @@ class StreamingUdpProber {
     this.settled = true;
     if (this.tailTimer) clearTimeout(this.tailTimer);
     if (this.hardTimer) clearTimeout(this.hardTimer);
+    for (const tm of this.slotTimers.values()) clearTimeout(tm);
+    this.slotTimers.clear();
+    this.inFlight.clear();
     try { this.sock.close(); } catch { /* ignore */ }
     this.resolveDone?.(this.results);
   }
@@ -538,6 +594,25 @@ export class ServerDiscovery {
     this.masterCache = new Map();
     this.masterAt = 0;
     this.runSeq = 0;
+    this.activeAbort = null;
+    this.activeProber = null;
+  }
+
+  cancelDiscover() {
+    let cancelled = false;
+    if (this.activeAbort && !this.activeAbort.signal.aborted) {
+      this.activeAbort.abort();
+      cancelled = true;
+    }
+    if (this.activeProber && !this.activeProber.settled) {
+      this.activeProber.finish();
+      cancelled = true;
+    }
+    if (cancelled) {
+      this.cacheAt = 0;
+      this.masterAt = 0;
+    }
+    return { cancelled };
   }
 
   async discover({ force = false } = {}) {
@@ -547,6 +622,8 @@ export class ServerDiscovery {
     if (this.inFlight) return this.inFlight;
 
     const runId = ++this.runSeq;
+    const abortCtrl = new AbortController();
+    this.activeAbort = abortCtrl;
 
     this.inFlight = (async () => {
       this.emit?.({
@@ -666,8 +743,12 @@ export class ServerDiscovery {
 
       prober = new StreamingUdpProber({
         maxTargets: 820,
-        tailTimeoutMs: 780,
+        maxInFlight: 20,
+        slotTimeoutMs: 320,
+        tailTimeoutMs: 240,
+        hardTimeoutMs: 14000,
         onResult: (liveRow) => {
+          if (abortCtrl.signal.aborted) return;
           const prevConn = addrToConnect.get(liveRow.addr);
           if (prevConn && prevConn !== liveRow.connectAddr && mergedByConnect.has(prevConn)) {
             const prev = mergedByConnect.get(prevConn);
@@ -682,6 +763,7 @@ export class ServerDiscovery {
           scheduleFlush();
         },
       });
+      this.activeProber = prober;
 
       // Producer 1 (finishes in ~15ms): local Steam serverbrowser_hist.vdf + Matcha saved servers -> probe immediately!
       const localTask = Promise.all([
@@ -737,14 +819,17 @@ export class ServerDiscovery {
         };
 
         if (useWarmMaster) {
+          prober.setConcurrency(22);
           const cachedRows = [...this.masterCache.values()].sort((a, b) => b.players - a.players);
           ingestRows(cachedRows, 0);
           prober.enqueue(cachedRows.slice(0, 540).map((r) => r.addr));
         } else {
           const fetched = await streamMasterDirectoryPages((shardRows, shardIdx) => {
+            if (abortCtrl.signal.aborted) return;
             ingestRows(shardRows, shardIdx);
-          });
-          if (fetched.size > 0) {
+          }, abortCtrl.signal);
+          prober.setConcurrency(22);
+          if (!abortCtrl.signal.aborted && fetched.size > 0) {
             this.masterCache = fetched;
             this.masterAt = Date.now();
             // Fill any remaining UDP probe budget with unprobed directory endpoints
@@ -787,8 +872,10 @@ export class ServerDiscovery {
         onlineCount: internet.length,
         refreshedAt: new Date().toISOString(),
       };
-      this.cache = snapshot;
-      this.cacheAt = Date.now();
+      if (!abortCtrl.signal.aborted) {
+        this.cache = snapshot;
+        this.cacheAt = Date.now();
+      }
 
       this.emit?.({
         type: 'servers_discover_progress',
@@ -801,6 +888,8 @@ export class ServerDiscovery {
 
       return snapshot;
     })().finally(() => {
+      if (this.activeAbort === abortCtrl) this.activeAbort = null;
+      this.activeProber = null;
       this.inFlight = null;
     });
 
@@ -816,11 +905,17 @@ export class ServerDiscovery {
     const targets = addresses.slice(0, 56);
     const prober = new StreamingUdpProber({
       maxTargets: 56,
-      tailTimeoutMs: 680,
+      maxInFlight: 16,
+      slotTimeoutMs: 420,
+      tailTimeoutMs: 240,
+      hardTimeoutMs: 2600,
     });
     prober.enqueue(targets);
     const resultsMap = await prober.sealAndWait();
-    const liveRows = [...resultsMap.values()];
+    const liveRows = [...resultsMap.values()].map((r) => ({
+      ...r,
+      isCustom: r.isCustom ?? isCustomServer(r),
+    }));
 
     if (liveRows.length && this.cache) {
       const byAddr = new Map();
@@ -829,10 +924,12 @@ export class ServerDiscovery {
         byAddr.set(r.addr, r);
         byConn.set(r.connectAddr, r);
       }
-      const patchArr = (arr) =>
-        arr.map((item) => {
+      const upsertArr = (arr, filterFn = null) => {
+        const matchedKeys = new Set();
+        const next = arr.map((item) => {
           const hit = byConn.get(item.connectAddr) ?? byAddr.get(item.addr);
           if (!hit) return item;
+          matchedKeys.add(hit.connectAddr);
           return {
             ...item,
             ...hit,
@@ -840,12 +937,25 @@ export class ServerDiscovery {
             ...(item.steamFavorite ? { steamFavorite: true } : {}),
           };
         });
+        for (const r of liveRows) {
+          if (!matchedKeys.has(r.connectAddr) && (!filterFn || filterFn(r))) {
+            next.push(r);
+          }
+        }
+        return next;
+      };
       this.cache = {
         ...this.cache,
-        internet: patchArr(this.cache.internet),
-        custom: patchArr(this.cache.custom),
-        favorites: patchArr(this.cache.favorites),
-        history: patchArr(this.cache.history),
+        internet: upsertArr(this.cache.internet),
+        custom: upsertArr(this.cache.custom, (r) => r.isCustom),
+        favorites: this.cache.favorites.map((item) => {
+          const hit = byConn.get(item.connectAddr) ?? byAddr.get(item.addr);
+          return hit ? { ...item, ...hit, ...(item.lastPlayed ? { lastPlayed: item.lastPlayed } : {}), steamFavorite: true } : item;
+        }),
+        history: this.cache.history.map((item) => {
+          const hit = byConn.get(item.connectAddr) ?? byAddr.get(item.addr);
+          return hit ? { ...item, ...hit, ...(item.lastPlayed ? { lastPlayed: item.lastPlayed } : {}) } : item;
+        }),
       };
     }
 

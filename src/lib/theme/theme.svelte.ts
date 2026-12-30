@@ -137,17 +137,17 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify({ look: theme.look, mode: theme.mode, tone: theme.tone, veil: theme.veil, seed: savedSeed, wallpaperRevision, preset: theme.preset, video: videoRef } satisfies ThemePrefs)); } catch { /* 本次会话有效 */ }
 }
 
-/** 缩到 320px 再模糊，存成一张小 JPEG。CSS 拉伸显示，本来就糊，看不出分辨率低。 */
+/** 缩到 640px 离线预烘焙柔和模糊与饱和度，存成轻量 JPEG。非主页直接使用静态贴图，避免全屏实时 CSS filter:blur() 每帧吃 GPU 带宽。 */
 export async function makeAmbient(bmp: ImageBitmap): Promise<Blob> {
-  const k = Math.min(1, 320 / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, 640 / Math.max(bmp.width, bmp.height));
   const w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
   const c = new OffscreenCanvas(Math.max(1, w), Math.max(1, h));
   const g = c.getContext('2d')!;
-  g.filter = 'blur(12px) saturate(1.25)';
+  g.filter = 'blur(5.5px) saturate(1.16)';
   // 画得比画布大一圈，避免模糊把透明边缘吸进来变暗
-  const pad = 30;
+  const pad = 18;
   g.drawImage(bmp, -pad, -pad, w + pad * 2, h + pad * 2);
-  return c.convertToBlob({ type: 'image/jpeg', quality: 0.86 });
+  return c.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
 }
 
 export function seedFrom(bmp: ImageBitmap) {

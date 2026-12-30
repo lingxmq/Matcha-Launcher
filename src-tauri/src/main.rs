@@ -42,6 +42,10 @@ impl Bridge {
         let data = browser::data_dir(app)?;
         std::fs::create_dir_all(data.join("logs"))?;
         let log = std::fs::OpenOptions::new().create(true).append(true).open(data.join("logs").join("desktop-service.log"))?;
+        let captured_proxy = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]
+            .into_iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.trim().is_empty()))
+            .unwrap_or_default();
         let mut cmd = Command::new(node);
         cmd.arg(root.join("backend").join("desktop").join("host.mjs"))
             .current_dir(&root)
@@ -50,7 +54,11 @@ impl Bridge {
             .env("MATCHA_APP_VERSION", app.package_info().version.to_string())
             .env("FLARE_DESKTOP_DIR", app.path().desktop_dir()?)
             .env("FLARE_GAMEMAPS_WEBVIEW", "1")
+            .env("MATCHA_CAPTURED_PROXY", captured_proxy)
             .env_remove("NODE_OPTIONS").env_remove("NODE_PATH")
+            .env_remove("HTTP_PROXY").env_remove("HTTPS_PROXY").env_remove("ALL_PROXY")
+            .env_remove("http_proxy").env_remove("https_proxy").env_remove("all_proxy")
+            .env_remove("NODE_USE_ENV_PROXY")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log));
         #[cfg(windows)] cmd.creation_flags(0x08000000);
         let mut child = cmd.spawn()?;
@@ -80,6 +88,10 @@ impl Bridge {
                     #[cfg(windows)]
                     gamemaps::transfer::grant(record["id"].as_str().unwrap_or(""), record["bytes"].as_u64().unwrap_or(0));
                 } else if record["type"] == "event" {
+                    if record["event"]["type"] == "app_quit_for_update" {
+                        app.exit(0);
+                        break;
+                    }
                     if record["event"]["type"]=="storage_layout" { browser::storage::layout(&app,&record["event"]);continue; }
                     if record["event"]["type"] == "community_acceleration" {
                         acceleration.store(record["event"]["status"]["active"].as_bool().unwrap_or(false), Ordering::Relaxed);
@@ -114,6 +126,19 @@ impl Bridge {
 }
 
 #[tauri::command]
+fn window_visibility_get(webview: tauri::Webview) -> Result<Value, String> {
+    browser::require_shell(&webview)?;
+    let win = webview.window();
+    let visible = win.is_visible().unwrap_or(true);
+    let minimized = win.is_minimized().unwrap_or(false);
+    Ok(json!({
+        "visible": visible && !minimized,
+        "rawVisible": visible,
+        "minimized": minimized,
+    }))
+}
+
+#[tauri::command]
 async fn beacon_call(webview: tauri::Webview, state: tauri::State<'_, BridgeState>, command: String, params: Option<Value>, confirmation: Option<Value>) -> Reply {
     // The assistant attaches to the same service as main. Browser tabs and
     // GameMaps carriers never get the launcher bridge, even inside main's window.
@@ -125,15 +150,21 @@ async fn beacon_call(webview: tauri::Webview, state: tauri::State<'_, BridgeStat
         return Ok(match value { Ok(result) => json!({"ok":true,"result":result}),
             Err(e) => json!({"ok":false,"error":{"code":"launcher_settings","message":e.to_string()}}) });
     }
+    let mut merged_params = params.unwrap_or(json!({}));
+    if matches!(command.as_str(), "heartbeat" | "snapshot" | "network-route-status" | "network-route-probe") {
+        if let Some(obj) = merged_params.as_object_mut() {
+            obj.insert("_nativeProbe".to_string(), launcher::native_heartbeat_probe());
+        }
+    }
     // Pi compaction calls the model; allow its five-minute deadline plus IPC margin.
-    let timeout_secs = if command == "pi-command" && params.as_ref().and_then(|p| p.get("type")).and_then(Value::as_str) == Some("compact") { 330 }
+    let timeout_secs = if command == "pi-command" && merged_params.get("type").and_then(Value::as_str) == Some("compact") { 330 }
         else if command == "community-set" { 300 } // Allow time for Windows consent and the engine's readiness checks.
         else { 120 };
     let bridge = state.bridge.as_ref().ok_or_else(|| state.error.clone().unwrap_or_else(|| "本地服务尚未连接。".into()))?;
     let id = format!("desktop-{}", bridge.sequence.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = oneshot::channel();
     bridge.pending.lock().unwrap().insert(id.clone(), tx);
-    let line = format!("{}\n", json!({"id":id,"command":command,"params":params.unwrap_or(json!({})),"confirmation":confirmation}));
+    let line = format!("{}\n", json!({"id":id,"command":command,"params":merged_params,"confirmation":confirmation}));
     let write_result = {
         let mut guard = bridge.stdin.lock().unwrap();
         guard.as_mut().ok_or_else(|| "本地服务已关闭。".to_string()).and_then(|stdin| stdin.write_all(line.as_bytes()).map_err(|e| e.to_string()))
@@ -297,10 +328,21 @@ fn main() {
     // 必须在 Builder 之前：WebView2 的存储目录按 identifier 定位。
     let context = tauri::generate_context!();
     if context.config().identifier != BETA_ID { legacy::migrate_data_dir(); }
+    let quit_for_update = std::env::args().any(|a| a == "--quit-for-update");
     let vpk_drop::LaunchRequest { paths, show_window } = vpk_drop::launch_request(std::env::args_os());
     let builder = tauri::Builder::default().manage(vpk_drop::Drops::new(paths));
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| vpk_drop::forward(app, args)));
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if args.iter().any(|a| a == "--quit-for-update") {
+            app.exit(0);
+            return;
+        }
+        vpk_drop::forward(app, args);
+    }));
+    if quit_for_update {
+        // Reaching here means single_instance acquired the lock (no running instance existed); exit cleanly in 0ms.
+        return;
+    }
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -313,6 +355,7 @@ fn main() {
                     let _ = main.show();
                     let _ = main.unminimize();
                     let _ = main.set_focus();
+                    let _ = main.emit_to("main", "matcha://window-visibility", json!({"visible": true}));
                     let _ = main.emit_to("main", "beacon-event", json!({"type":"open_downloads"}));
                 }
             })?;
@@ -325,15 +368,27 @@ fn main() {
             if show_window { launcher::show(app.handle()); }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![chat_attachment, chat_clipboard_files, mod_clipboard_read, mod_clipboard_write, mod_drag_out, vpk_drop::take_vpk_drops, wallpaper_video, wallpaper_images, beacon_call, browser::browser_call, agent_window::dock_agent_window])
+        .invoke_handler(tauri::generate_handler![window_visibility_get, chat_attachment, chat_clipboard_files, mod_clipboard_read, mod_clipboard_write, mod_drag_out, vpk_drop::take_vpk_drops, wallpaper_video, wallpaper_images, beacon_call, browser::browser_call, agent_window::dock_agent_window])
         .on_window_event(|window, event| match (window.label(), event) {
             ("main", WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 if window.hide().is_err() { let _ = window.minimize(); }
                 {
                     if let Some(agent) = window.get_webview_window("agent") { let _ = agent.hide(); }
+                    let _ = window.emit_to("main", "matcha://window-visibility", json!({"visible": false}));
                     let _ = window.emit_to("main", "matcha://to-main", json!({"type":"hidden"}));
                 }
+            }
+            ("main", WindowEvent::Focused(true)) => {
+                let vis = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+                if vis {
+                    let _ = window.emit_to("main", "matcha://window-visibility", json!({"visible": true}));
+                }
+            }
+            ("main", WindowEvent::Resized(_)) => {
+                let vis = window.is_visible().unwrap_or(true) && !window.is_minimized().unwrap_or(false);
+                let _ = window.emit_to("main", "matcha://window-visibility", json!({"visible": vis}));
+                agent_window::follow(window, event);
             }
             ("agent", WindowEvent::CloseRequested { api, .. }) => {
                 // Alt+F4 on the companion has the same semantics as its fold button.

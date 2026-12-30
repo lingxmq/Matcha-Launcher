@@ -1,7 +1,12 @@
 [package]
 name = "flare"
-version = "1.0.4"
+version = "1.0.9"
 edition = "2021"
+default-run = "Matcha"
+
+[[bin]]
+name = "Matcha"
+path = "src/main.rs"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

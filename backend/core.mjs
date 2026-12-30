@@ -261,22 +261,64 @@ async function requireReleaseRuntime(root, plugins) {
   if (!pe.exports.includes('L4P_RuntimeReleaseGateV1')) fail('runtime_upgrade_required', 'This runtime requires the Beacon release gate update before signed plugins can be used');
 }
 
+export const isL4d2ExecutableName = (filePath) =>
+  typeof filePath === 'string' && /left4dead2[^\\/]*\.exe$/i.test(path.basename(filePath));
+export const isL4d2RootProcess = (root, proc) =>
+  Boolean(root && proc?.path && isL4d2ExecutableName(proc.path) && samePath(path.dirname(proc.path), root));
+
+let nativeGameProcsHint = null;
+let nativeGameProcsHintAt = 0;
+const knownGameProcessMeta = new Map();
+let cachedSteamRoots = null;
+let cachedSteamRootsAt = 0;
+
+/**
+ * 接收来自 Rust 原生 CreateToolhelp32Snapshot 的 0 子进程进程快照提示。
+ * 当游戏未运行时直接跳过 powershell.exe；当游戏 PID 未变化时直接复用已采集的 Path 与 StartedAt。
+ */
+export function setNativeGameProcsHint(probe) {
+  if (!probe || probe.ok !== true || !Array.isArray(probe.gamePids)) return;
+  nativeGameProcsHint = probe.gamePids
+    .filter(p => Number.isInteger(p?.pid) && p.pid > 0 && typeof p?.name === 'string')
+    .map(p => ({ pid: p.pid, name: p.name }));
+  nativeGameProcsHintAt = Date.now();
+}
+
 export async function windowsProcesses() {
   if (process.platform !== 'win32') fail('unsupported_os', 'Game operations require Windows');
+  if (nativeGameProcsHint !== null && Date.now() - nativeGameProcsHintAt < 3500) {
+    if (nativeGameProcsHint.length === 0) {
+      knownGameProcessMeta.clear();
+      return [];
+    }
+    const activeIds = new Set(nativeGameProcsHint.map(p => p.pid));
+    for (const pid of knownGameProcessMeta.keys()) {
+      if (!activeIds.has(pid)) knownGameProcessMeta.delete(pid);
+    }
+    if (nativeGameProcsHint.every(p => knownGameProcessMeta.has(p.pid))) {
+      return nativeGameProcsHint.map(p => knownGameProcessMeta.get(p.pid));
+    }
+  }
+  // 模糊匹配所有 left4dead2 变体后缀（如 left4dead2_3dx / d3d9ex / vulkan 等）及 L4D2Bridge*
   const script = `[Console]::OutputEncoding = [Text.UTF8Encoding]::new();
-    @(Get-Process -Name left4dead2,L4D2Bridge32,L4D2Bridge64 -ErrorAction SilentlyContinue |
+    @(Get-Process -Name '*left4dead2*','*L4D2Bridge*' -ErrorAction SilentlyContinue |
       Select-Object Id,ProcessName,Path,@{n='StartedAt';e={try { $_.StartTime.ToFileTimeUtc().ToString() } catch {}}}) | ConvertTo-Json -Compress`;
   try {
     const { stdout } = await execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 10000, maxBuffer: MAX_JSON });
     const value = JSON.parse(stdout.trim() || '[]'); const list = Array.isArray(value) ? value : [value];
-    return list.map((p) => ({ pid: p.Id, name: p.ProcessName, path: p.Path ?? null, ...(p.StartedAt && { startedAt: p.StartedAt }) }));
+    const mapped = list.map((p) => ({ pid: p.Id, name: p.ProcessName, path: p.Path ?? null, ...(p.StartedAt && { startedAt: p.StartedAt }) }));
+    knownGameProcessMeta.clear();
+    for (const item of mapped) {
+      if (item.pid) knownGameProcessMeta.set(item.pid, item);
+    }
+    return mapped;
   } catch (e) { fail('process_probe_failed', 'Could not establish whether the game or Bridge is running', { reason: e.message }); }
 }
 
 async function forceStopProcess({ pid, path: executable, startedAt }) {
   if (process.platform !== 'win32') fail('unsupported_os', '强制停止游戏需要 Windows。');
   if (!Number.isInteger(pid) || pid < 1 || pid > 0x7fffffff || typeof startedAt !== 'string' || !/^\d{1,20}$/.test(startedAt) ||
-      typeof executable !== 'string' || !path.isAbsolute(executable) || path.basename(executable).toLowerCase() !== 'left4dead2.exe')
+      typeof executable !== 'string' || !path.isAbsolute(executable) || !isL4d2ExecutableName(executable))
     fail('game_process_changed', '游戏进程信息已变化，请刷新后再试。');
   // Cache the OS process handle before checking identity; Kill and WaitForExit
   // use that same handle so a recycled PID can never redirect the stop.
@@ -309,6 +351,9 @@ async function forceStopProcess({ pid, path: executable, startedAt }) {
   return { status };
 }
 export async function windowsSteamRoots() {
+  if (cachedSteamRoots && cachedSteamRoots.length > 0 && Date.now() - cachedSteamRootsAt < 300_000) {
+    return [...cachedSteamRoots];
+  }
   const result = [];
   if (process.platform !== 'win32') return result;
   for (const [key, value] of [['HKCU\\Software\\Valve\\Steam', 'SteamPath'], ['HKLM\\SOFTWARE\\WOW6432Node\\Valve\\Steam', 'InstallPath']]) {
@@ -316,6 +361,10 @@ export async function windowsSteamRoots() {
       const { stdout } = await execFile('reg.exe', ['query', key, '/v', value], { windowsHide: true, timeout: 5000 });
       const match = stdout.match(/REG_(?:EXPAND_)?SZ\s+(.+)$/m); if (match) result.push(match[1].trim());
     } catch (e) { if (![1, 'ENOENT'].includes(e.code)) throw e; }
+  }
+  if (result.length > 0) {
+    cachedSteamRoots = [...result];
+    cachedSteamRootsAt = Date.now();
   }
   return result;
 }
@@ -909,7 +958,7 @@ export function createPlatform(options = {}) {
     const action = plugin.manifest.actions.find((a) => a.id === actionId); if (!action) fail('action_missing', 'Plugin does not declare this action', { pluginId, actionId });
     const params = validateActionParameters(action, args);
     if (action.effect === 'write' || action.requiresConfirmation) requireConfirmation(confirmation);
-    const processList = await processes(); const game = processList.find((p) => p.pid === pid && p.path && samePath(p.path, path.join(c.root, 'left4dead2.exe')));
+    const processList = await processes(); const game = processList.find((p) => p.pid === pid && (isL4d2RootProcess(c.root, p) || isL4d2RootProcess(gameRoot, p)));
     if (!game) fail('runtime_process_mismatch', 'PID must belong to this game installation', { pid });
     return runtimeRequest(pid, { type: 'invoke', pluginId, actionId, params, ...(confirmation ? { confirmation } : {}) });
   }
