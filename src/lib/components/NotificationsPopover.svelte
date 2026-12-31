@@ -223,7 +223,7 @@
             style="margin-top:4px;"
             onclick={() => openQqGroupModal(true)}
           >
-            官方求图/开黑 QQ 群：{OFFICIAL_QQ_GROUP}（扫码 / 复制）
+            求生之路2Matcha交流群：{OFFICIAL_QQ_GROUP}（扫码 / 复制）
           </button>
         </div>
       {:else}

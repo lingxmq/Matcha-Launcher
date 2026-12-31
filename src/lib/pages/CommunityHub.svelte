@@ -1510,7 +1510,7 @@
             type="button"
             class="btn ghost"
             onclick={() => openQqGroupModal(true)}
-            title={`点击查看官方开黑/交流 QQ 群 (${OFFICIAL_QQ_GROUP}) 二维码并复制群号`}
+            title={`点击查看求生之路2Matcha交流群 (${OFFICIAL_QQ_GROUP}) 二维码并复制群号`}
           >
             <MessageCircle size={14} />QQ群
           </button>

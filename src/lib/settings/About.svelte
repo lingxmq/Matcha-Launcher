@@ -66,8 +66,8 @@
     {#if update?.hasUpdate && update.notes}<p class="note notes">{update.notes}</p>{/if}
     <div class="line">
       <div class="lt">
-        <b>官方求图与开黑交流群</b>
-        <span class="sub">QQ 群 <span class="mono">{OFFICIAL_QQ_GROUP}</span> · 三方地图许愿、紫黑格排雷、四黑组队与问题反馈</span>
+        <b>求生之路2Matcha交流群</b>
+        <span class="sub">QQ 群 <span class="mono">{OFFICIAL_QQ_GROUP}</span> · 三方地图许愿、紫黑格排雷、群服合作与问题反馈</span>
       </div>
       <button
         class="btn"

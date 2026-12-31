@@ -7,7 +7,7 @@
   export function openQqGroupModal(autoCopy = true): void {
     qqGroupModal.open = true;
     if (autoCopy) {
-      app.copyText(OFFICIAL_QQ_GROUP, `已复制官方求图/开黑 QQ 群号：${OFFICIAL_QQ_GROUP}`);
+      app.copyText(OFFICIAL_QQ_GROUP, `已复制官方交流 QQ 群号：${OFFICIAL_QQ_GROUP}`);
     }
   }
 </script>
@@ -39,24 +39,24 @@
       if (e.target === e.currentTarget) close();
     }}
   >
-    <div class="qq-card" role="dialog" aria-modal="true" aria-label="官方求图与开黑交流 QQ 群" tabindex="-1">
+    <div class="qq-card" role="dialog" aria-modal="true" aria-label="求生之路2Matcha交流群" tabindex="-1">
       <i class="beam-top" aria-hidden="true"></i>
 
       <header class="qq-head">
         <span class="qq-pill">
           <MessageCircle size={12} />
-          官方交流与求图许愿群
+          官方交流与求图反馈群
         </span>
         <button type="button" class="close-btn" aria-label="关闭弹窗" onclick={close}>
           <X size={15} />
         </button>
       </header>
 
-      <h3 class="qq-title">求生之路2 · Matcha三方图开黑群</h3>
+      <h3 class="qq-title">求生之路2Matcha交流群</h3>
       <p class="qq-sub">手机 QQ 扫码秒进，或在电脑 QQ 搜索下方已自动复制的群号</p>
 
       <div class="qr-stage">
-        <img src="/qq-group-qr.png" alt="求生之路2 · Matcha三方图开黑群 二维码 (1058075558)" />
+        <img src="/qq-group-qr.png" alt="求生之路2Matcha交流群 二维码 (1058075558)" />
       </div>
 
       <div class="qq-num-row">
